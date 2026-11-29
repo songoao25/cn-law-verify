@@ -38,6 +38,14 @@ class TestOffline(unittest.TestCase):
         self.assertEqual(srv.normalize_article("第577条"), (577, None))
         self.assertEqual(srv.normalize_article("第五百七十七条"), (577, None))
         self.assertEqual(srv.normalize_article("第五百七十七条之一"), (577, 1))
+        # A6（2026-11-29）：inputSchema 承诺裸数字可接受，旧正则要求尾随「条」
+        # 而拒收——现与文档一致。
+        self.assertEqual(srv.normalize_article("577"), (577, None))
+        self.assertEqual(srv.normalize_article("577之一"), (577, 1))
+        self.assertEqual(srv.normalize_article("五百七十七"), (577, None))
+        for bad in ["", "第条", "abc", "第577款", "第577条之"]:
+            with self.assertRaises(ValueError):
+                srv.normalize_article(bad)
 
     def test_extract_article_from_paragraphs(self):
         paras = ["第一条 为了测试。",

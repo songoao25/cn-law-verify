@@ -55,7 +55,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 SERVER_NAME = "cn-law-verify"
-SERVER_VERSION = "0.5.6"
+SERVER_VERSION = "0.5.7"
 RESULT_SCHEMA = "cn-law-verify/result@1"
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -694,8 +694,9 @@ def _fw_norm(s):
 
 
 _ARTICLE_INPUT_RE = re.compile(
-    r"^第?\s*([0-9]+|[零一二三四五六七八九十百千两]+)\s*条"
-    r"(?:之\s*([0-9]+|[零一二三四五六七八九十百千两]+))?$")
+    r"^第?\s*([0-9]+|[零一二三四五六七八九十百千两]+)\s*(?:条"
+    r"(?:之\s*([0-9]+|[零一二三四五六七八九十百千两]+))?"
+    r"|之\s*([0-9]+|[零一二三四五六七八九十百千两]+))?$")
 _ARTICLE_SUFFIX_RE = re.compile(
     r"(?:\s*第\s*(?:[0-9]+|[零一二三四五六七八九十百千两]+)\s*[款项]"
     r"(?:\s*第\s*(?:[0-9]+|[零一二三四五六七八九十百千两]+)\s*目)?)+\s*$")
@@ -720,7 +721,8 @@ def normalize_article(article):
     if not m:
         raise ValueError(f"无法解析的条号：{article!r}")
     num = cn_to_int(m.group(1))
-    sub = cn_to_int(m.group(2)) if m.group(2) else None
+    sub_raw = m.group(2) or m.group(3)
+    sub = cn_to_int(sub_raw) if sub_raw else None
     return num, sub
 
 
@@ -5883,9 +5885,9 @@ TOOLS = [
     {
         "name": "check_support",
         "description": "蕴含初筛（启发式，非语义判定）：判断一条引注是否大体支持"
-                       "某个论断。方法为零依赖词面启发式 v4.0（关键词覆盖、逐分句核对、"
-                       "数字一致性、否定极性冲突、排他性限定、条件偷换、单位偷换、"
-                       "主体偷换、数量边界方向、多档分档锚定、数字所指对调），"
+                       "某个论断。方法为零依赖词面启发式 v5.0（关键词覆盖、逐分句核对、"
+                       "数字一致性、否定极性冲突、情态极性反转、排他性限定、条件偷换、"
+                       "单位偷换、主体偷换、机关对调、范围扩张、数量边界方向），"
                        "输出 supports/partial/unsupported/cannot_determine 四档"
                        "＋逐条理由。重要：这是初筛，不能替代人工判断；"
                        "每次输出都带此口径说明。",

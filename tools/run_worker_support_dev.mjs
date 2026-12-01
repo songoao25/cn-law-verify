@@ -23,6 +23,7 @@ const SETS = {
   gold: "tests/support_gold.jsonl",
   adv: "tests/support_adversarial_859.jsonl",
   v4: "tests/support_v4_dev.jsonl",
+  a8: "tests/support_a8_dev.jsonl",
 };
 
 function parseArgs(argv) {
@@ -98,7 +99,7 @@ for (const name of opts.sets) {
     if (compare) {
       const prefix = { v5: "support_v5_dev", gold: "support_gold",
                        adv: "support_adversarial_859",
-                       v4: "support_v4_dev" }[name];
+                       v4: "support_v4_dev", a8: "a8" }[name];
       const srv = compare[`${prefix}|${row.id}`];
       if (srv !== undefined && srv !== got) {
         diffs.push([name, row.id, row.expected, srv, got]);
@@ -110,7 +111,7 @@ for (const name of opts.sets) {
   totalN += rows.length;
   if (okN !== rows.length) exitCode = 1;
   const label = { v5: "v5 开发集", gold: "金标集", adv: "对抗集",
-                  v4: "v4 开发集" }[name];
+                  v4: "v4 开发集", a8: "A8 探针集" }[name];
   console.log(`${label}（Worker）：${okN}/${rows.length}`);
   for (const cat of [...cats.keys()].sort()) {
     const [o, n] = cats.get(cat);

@@ -73,6 +73,22 @@ class TestOffline(unittest.TestCase):
         srv._check_url("https://flkoss.obs-bj2.cucloud.cn/x.docx",
                        for_download=True)
 
+    def test_status_override_map(self):
+        """A9：官方接口 sxx 误标的四部现行法须修正为有效（3），其余法不碰。"""
+        for bbbs in (
+                "2c909fdd678bf17901678bf76c1d0717",
+                "ff808081729c65d801729d455fad04be",
+                "ff8081817dea9c18017deb70ddc70131",
+                "ff8081818a21e8b2018b62075316188f"):
+            ov = srv.status_override_note(bbbs)
+            self.assertIsNotNone(ov, bbbs)
+            self.assertEqual(ov[0], 3)
+            self.assertIn("官方接口", ov[1])
+            self.assertIn("现行有效", ov[1])
+        # 民法典（正常 sxx=3 的法）不在修正表内
+        self.assertIsNone(srv.status_override_note(
+            "ff808081729d1efe01729d50b5c500bf"))
+
 
 class McpClient:
     def __init__(self):
@@ -168,6 +184,26 @@ class TestVerifyCitationLive(unittest.TestCase):
         self.assertTrue(out["checks"]["existence"]["ok"])
         self.assertFalse(out["checks"]["status"]["ok"])
         self.assertEqual(out["checks"]["status"]["status"], "已废止")
+
+    def test_override_law_verified(self):
+        """A9：固废法（官方接口误标已废止）核验须按现行有效通过，并披露修正。"""
+        out = self.mcp.call("verify_citation", {
+            "law": "中华人民共和国固体废物污染环境防治法",
+            "article": "第一条"})
+        self.assertEqual(out["verdict"], "verified")
+        self.assertTrue(out["checks"]["status"]["ok"])
+        self.assertEqual(out["checks"]["status"]["status"], "有效")
+        self.assertTrue(any("效力状态说明" in (n or "")
+                           for n in out.get("notes") or []),
+                        f"未见修正披露：{out.get('notes')}")
+
+    def test_get_law_override_status(self):
+        """A9：get_law 噪声法须返回有效＋修正说明，不再报已废止。"""
+        out = self.mcp.call("get_law", {
+            "law": "中华人民共和国噪声污染防治法"})
+        self.assertEqual(out["law"]["status"], "有效")
+        self.assertEqual(out["law"]["status_code"], 3)
+        self.assertIn("官方接口", out.get("status_note") or "")
 
 
 if __name__ == "__main__":

@@ -55,7 +55,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 SERVER_NAME = "cn-law-verify"
-SERVER_VERSION = "0.5.8"
+SERVER_VERSION = "0.5.9"
 RESULT_SCHEMA = "cn-law-verify/result@1"
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -83,6 +83,35 @@ STATUS_MAP = {
     1: ("已废止", "repealed"),
     4: ("尚未生效", "not_yet_effective"),
 }
+
+# A9（2026-12-02）：官方接口 sxx 误标修正——国家法律法规数据库的检索
+# 与详情接口把以下四部现行法律的最新版本均返回 sxx=1（已废止），与
+# 版本沿革（lsyg highLight 指向该版本）、施行日期（均已生效）及独立
+# 来源（主席令／政府公报）矛盾；逐部复核证据见 OPT-LOG 2026-12-02
+# 第 7 轮（另见 README「已知边界」）。修正为有效（3），修正事实在
+# 输出中如实披露（status_override／notes），不静默改写。定期复查：
+# 若官方 sxx 改回 3，应删除对应条目；巡检（update_snapshot.py）以
+# 修正后代码比对，不会因此反复重建。
+# bbbs: (法名, 修正后状态码, 官方接口原 sxx)
+STATUS_OVERRIDES = {
+    "2c909fdd678bf17901678bf76c1d0717": ("中华人民共和国环境保护法", 3, 1),
+    "ff808081729c65d801729d455fad04be": ("中华人民共和国固体废物污染环境防治法", 3, 1),
+    "ff8081817dea9c18017deb70ddc70131": ("中华人民共和国噪声污染防治法", 3, 1),
+    "ff8081818a21e8b2018b62075316188f": ("中华人民共和国海洋环境保护法", 3, 1),
+}
+
+
+def status_override_note(bbbs):
+    """A9：返回 (修正后状态码, 披露文案)；无修正返回 None。"""
+    ov = STATUS_OVERRIDES.get(bbbs or "")
+    if not ov:
+        return None
+    title, code, flk_sxx = ov
+    return (code,
+            f"效力状态说明：官方接口将《{title}》最新版本标注为已废止"
+            f"（sxx={flk_sxx}），与版本沿革（该版本为当前版）及施行日期"
+            f"不符，经主席令／政府公报复核为现行有效，本次结论按现行"
+            f"有效呈现；修正记录见 STATUS_OVERRIDES。")
 
 BLOCK_HINTS = ("验证码", "滑动验证", "访问验证", "安全验证", "captcha")
 
@@ -349,9 +378,11 @@ def map_status(code):
 
 
 def row_to_result(row):
-    status_zh, status_en, code = map_status(row.get("sxx"))
     bbbs = row.get("bbbs") or ""
-    return {
+    ov = status_override_note(bbbs)
+    code = ov[0] if ov else map_status(row.get("sxx"))[2]
+    status_zh, status_en, code = map_status(code)
+    result = {
         "id": bbbs,
         "title": clean_title(row.get("title")),
         "authority": row.get("zdjgName") or "",
@@ -363,6 +394,10 @@ def row_to_result(row):
         "status_code": code,
         "source_url": f"https://flk.npc.gov.cn/detail.html?bbbs={bbbs}",
     }
+    if ov:
+        result["status_override"] = {
+            "flk_sxx": STATUS_OVERRIDES[bbbs][2], "note": ov[1]}
+    return result
 
 
 _STATUS_PREFERENCE = {3: 0, 2: 1, 4: 2, 1: 3}
@@ -597,6 +632,14 @@ def fetch_law_details(bbbs):
     data = res.get("data")
     if not isinstance(data, dict) or not data.get("title"):
         raise SourceError(f"详情响应结构异常：{str(res)[:200]}")
+    # A9：官方接口 sxx 误标修正（见 STATUS_OVERRIDES）——修正后代码
+    # 进入所有下游判定；原始值保留在 _flk_sxx 备查。
+    ov = status_override_note(data.get("bbbs") or "")
+    if ov:
+        data["_flk_sxx"] = data.get("sxx")
+        data["sxx"] = ov[0]
+        data["status_override"] = {
+            "flk_sxx": STATUS_OVERRIDES[data["bbbs"]][2], "note": ov[1]}
     return data
 
 
@@ -2340,6 +2383,8 @@ def _verify_citation_live(args, _cache=None, _excerpt_ok=False):
             f"《{law['title']}》多出「{name_warn}」，可能实际指向另一部"
             "同名衍生法规；本次结论只针对定位到的法规，总判定已降级，"
             "引用前请先确认法规本身无误。")
+    if law.get("status_override"):
+        notes.append(law["status_override"]["note"])
     article_result = None
     if article_in is not None and str(article_in).strip() != "":
         num, sub = normalize_article(article_in)
@@ -2583,6 +2628,9 @@ def _verify_citation_snapshot(law_name, article_in, citation_text,
             f"《{law['title']}》多出「{law['name_mismatch']}」，可能实际"
             "指向另一部同名衍生法规；本次结论只针对定位到的法规，"
             "总判定已降级，引用前请先确认法规本身无误。")
+    ov = status_override_note(law.get("id"))
+    if ov:
+        notes.append(ov[1])
     article_result = None
     if article_in is not None and str(article_in).strip() != "":
         num, sub = normalize_article(article_in)
@@ -2985,6 +3033,7 @@ def tool_get_law(args):
                           "官方标注的当前版本" if versions else
                           "官方详情页未提供版本沿革（该法规在库中仅此一版）"),
         "related_materials": related,
+        "status_note": (details.get("status_override") or {}).get("note"),
         "data_snapshot": _snapshot_stamp("live"),
     }
 

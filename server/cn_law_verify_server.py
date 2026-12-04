@@ -55,7 +55,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 SERVER_NAME = "cn-law-verify"
-SERVER_VERSION = "0.5.9"
+SERVER_VERSION = "0.5.10"
 RESULT_SCHEMA = "cn-law-verify/result@1"
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -4780,6 +4780,86 @@ def _same_action(a, b):
     return False
 
 
+# 主体同义词表（A10，2026-12-04）：信号 19（及未来主体信号）比对机关／
+# 实施主体时先查表——同一组内的不同措辞视为同一主体，不判冲突。
+# 每组均有 C2 忠实转述题为证（c2-01/03 家长≈父母／监护人；c2-04 司机≈
+# 机动车驾驶人；c2-06 房主≈业主；c2-08 保险机构≈保险公司；c2-09/13
+# 校方≈学校；c2-10 汽车≈机动车；c2-12 物业公司≈物业服务企业；
+# c2-14 责任人≈侵权人；c2-15 雇主≈接受劳务一方；c2-16 商家≈食品经营者；
+# c2-02 老师≈教职员工）。只收「同一主体不同称谓」，不收上下位
+# （医院／医疗机构、校园／学校暂不收，待未来主体信号复测时再议）；
+# 表外主体对调仍判冲突（A2 探针 16 道的偷换主体全部不在同组内，
+# 见 tests/test_check_support_a10.py）。
+_SUBJECT_SYNONYMS = (
+    frozenset({"家长", "父母", "监护人", "父母或者其他监护人",
+               "未成年学生的父母或者其他监护人", "其他监护人"}),
+    frozenset({"司机", "机动车驾驶人", "驾驶人"}),
+    frozenset({"物业公司", "物业服务企业"}),
+    frozenset({"校方", "学校"}),
+    frozenset({"商家", "食品经营者", "食品经营企业"}),
+    frozenset({"雇主", "接受劳务一方"}),
+    frozenset({"责任人", "侵权人"}),
+    frozenset({"房主", "业主"}),
+    frozenset({"保险机构", "保险公司"}),
+    frozenset({"老师", "教师", "教职员工", "学校、幼儿园的教职员工"}),
+    frozenset({"汽车", "机动车"}),
+)
+
+
+def _same_subject(a, b):
+    """同一主体：相等／一方含另一方，或同组同义词。信号 19 的懒匹配抽
+    取常把动词后的赘语带进来（「由保险机构在责任限额范围内予以赔偿」
+    抽成「保险机构在责任限额范围内予以」、「由商家承担赔偿」在「赔偿」
+    轮抽成「商家承担」），比对前先在首个动词／介词／情态标记处截断，
+    只留主体本身；「侵权人依法」类尾巴同理。截断只在两侧既不相等、
+    互不包含时才起作用，不改变原有相等／包含判定。
+    同组判定：整词入组，或「或者」并列全部件同组（「父母或者其他监护人」
+    全部件均属家长组；「其他」前缀不影响）。"""
+    a = (a or "").strip()
+    b = (b or "").strip()
+    if not a or not b:
+        return False
+    if a == b or a in b or b in a:
+        return True
+    a = _subject_head(a)
+    b = _subject_head(b)
+    if not a or not b:
+        return False
+    if a == b or a in b or b in a:
+        return True
+
+    def _covering_groups(s):
+        groups = None
+        for part in s.split("或者"):
+            if part.startswith("其他"):
+                part = part[2:]
+            hit = {g for g in _SUBJECT_SYNONYMS if part in g}
+            if not hit:
+                return set()
+            groups = hit if groups is None else groups & hit
+        return groups or set()
+
+    return bool(_covering_groups(a) & _covering_groups(b))
+
+
+_SUBJECT_HEAD_CUT = ("承担", "负责", "支付", "赔偿", "履行", "返还", "补偿",
+                     "责令", "处罚", "制定", "决定", "批准", "许可",
+                     "在", "予以", "依法", "应当", "必须", "可以")
+
+
+def _subject_head(s):
+    """截掉信号 19 抽取赘语：取首个动词／介词／情态标记之前的主体部分。
+    截后不足 2 字时返回原串（避免「应急管理部」类名称被单字标记误截后
+    无法比对——此时交由相等／包含判定处理）。"""
+    cut = len(s)
+    for marker in _SUBJECT_HEAD_CUT:
+        pos = s.find(marker)
+        if 0 < pos < cut:
+            cut = pos
+    head = s[:cut]
+    return head if len(head) >= 2 else s
+
+
 def tool_check_support(args):
     claim = _arg_str(args, "claim", required=True,
                      hint="下一步：请给出待判断的论断原文。").strip()
@@ -5579,9 +5659,8 @@ def tool_check_support(args):
                                claim)
         _to_cite = _agency_of(r"向([^，。；]{2,18}?)(?:提出申请|申请)",
                               citation_text)
-        if _to_claim and _to_cite and _to_claim != _to_cite \
-                and _to_claim not in _to_cite \
-                and _to_cite not in _to_claim:
+        if _to_claim and _to_cite \
+                and not _same_subject(_to_claim, _to_cite):
             conflicts.append(f"机关对调：论断称向「{_to_claim}」申请，"
                              f"引文却是向「{_to_cite}」申请，受理机关不同")
         for _verb in ("责令", "处罚", "制定", "决定", "批准", "许可",
@@ -5590,9 +5669,8 @@ def tool_check_support(args):
                 r"由([^，。；]{2,20}?)" + _verb, claim)
             _by_cite = _agency_of(
                 r"由([^，。；]{2,20}?)" + _verb, citation_text)
-            if _by_claim and _by_cite and _by_claim != _by_cite \
-                    and _by_claim not in _by_cite \
-                    and _by_cite not in _by_claim:
+            if _by_claim and _by_cite \
+                    and not _same_subject(_by_claim, _by_cite):
                 conflicts.append(f"机关对调：动作「{_verb}」在引文中由"
                                  f"「{_by_cite}」，论断却由「{_by_claim}」，"
                                  "实施主体不同")

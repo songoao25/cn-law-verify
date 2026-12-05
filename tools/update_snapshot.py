@@ -96,9 +96,10 @@ def main() -> int:
 
     added = add_failed = 0
     new_laws = []
+    new_failed_items = []  # 2026-12-05 第 10 轮：失败只记数不记名已修——逐条留名
     if args.max_new > 0 and os.path.exists(args.ids):
-        enum_rows = [json.loads(line) for line in
-                     open(args.ids, encoding="utf-8") if line.strip()]
+        with open(args.ids, encoding="utf-8") as fh:
+            enum_rows = [json.loads(line) for line in fh if line.strip()]
         in_db = bs.existing_ids(conn)
         fresh = [r for r in enum_rows if r["bbbs"] not in in_db]
         for row in fresh[:args.max_new]:
@@ -109,6 +110,9 @@ def main() -> int:
                 new_laws.append(row["title"])
             else:
                 add_failed += 1
+                new_failed_items.append({
+                    "bbbs": row["bbbs"], "title": row["title"],
+                    "error": entry.get("error") or ""})
 
     bs.write_meta(conn, bs.rebuild_coverage(conn))
     total_laws = conn.execute("SELECT COUNT(*) FROM laws").fetchone()[0]
@@ -119,6 +123,7 @@ def main() -> int:
         "changed": changed, "rebuilt": rebuilt,
         "new_added": added, "new_failed": add_failed,
         "new_laws": new_laws, "changes": changes,
+        "new_failed_items": new_failed_items,
         "library": {"laws": total_laws, "articles": total_arts},
     }
     with open(args.log, "a", encoding="utf-8") as fh:
@@ -126,6 +131,8 @@ def main() -> int:
     print(f"完成：比对 {checked} 部（失败 {check_failed}），变化 {changed} 部"
           f"（重建成功 {rebuilt}），新并入 {added} 部（失败 {add_failed}）；"
           f"库内共 {total_laws} 部 / {total_arts} 条")
+    for item in new_failed_items:
+        print(f"  新法失败：《{item['title']}》{item['error']}", flush=True)
     return 0
 
 

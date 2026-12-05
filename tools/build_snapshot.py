@@ -217,11 +217,24 @@ def _build_one_by_id_once(conn, bbbs, expected_title):
     return entry
 
 
+# 结构性失败（2026-12-05 第 10 轮）：DOCX 已取回且解析成功、但全文切不
+# 出任何条文（决定/解释类单篇公文无条文结构），或详情页标题与清单标题
+# 不一致——与网络抖动无关，重试也不会变。fetch/解析本身失败时
+# _build_one_by_id_once 抛 SourceError 进 except 分支，错误文本不同，
+# 仍走重试。
+_STRUCTURAL_BUILD_ERRORS = (
+    "官方全文未切出任何条文",
+    "详情页标题不一致",
+)
+
+
 def build_one_by_id(conn, bbbs, title, delay, attempts=4):
     entry = {"title": title, "ok": False}
     for attempt in range(attempts):
         entry = _build_one_by_id_once(conn, bbbs, title)
         if entry["ok"]:
+            break
+        if (entry.get("error") or "").startswith(_STRUCTURAL_BUILD_ERRORS):
             break
         if attempt + 1 < attempts:
             print(f"    第 {attempt + 1} 次失败：{entry.get('error')}；"

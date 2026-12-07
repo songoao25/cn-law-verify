@@ -55,7 +55,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 SERVER_NAME = "cn-law-verify"
-SERVER_VERSION = "0.5.11"
+SERVER_VERSION = "0.5.12"
 RESULT_SCHEMA = "cn-law-verify/result@1"
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -4414,7 +4414,8 @@ def tool_lookup(args):
 _SUPPORT_DISCLAIMER = ("本结论由零依赖词面启发式生成（关键词覆盖、逐分句核对、"
                        "数字一致性、否定极性冲突、情态极性反转、排他性限定、"
                        "条件偷换、单位偷换、主体偷换、机关对调、范围扩张、"
-                       "数量边界方向十二类信号），"
+                       "数量边界方向、限定词丢弃、否定式丢弃、机关动作绑定、"
+                       "条件否定十六类信号），"
                        "只是初筛，不是语义判定，不能替代人工判断；"
                        "引注是否真正支持论断，请结合条文全文与案件事实"
                        "人工复核。")
@@ -4637,18 +4638,23 @@ _UNIVERSAL_CITE_WORDS = ("一律", "均", "一切", "任何", "全部")
 # 859 分档：强标记（同意/催告/致使不能实现等具体条件）被丢才算偷换；
 # 「除外/除非」是弱标记——长条文几乎必带例外句，单独出现时忠实
 # 转述另一款也会被误伤（859 实测三例误报均出于此），只留信号。
+# v6.0 增补：①「经…同意」的跨度由 10 字放宽至 16 字（预防未成年人
+# 犯罪法44条「经专门教育指导委员会评估同意」为 11 字，旧跨度够不着）；
+# ②「对…拒不／情节严重」适用前提（预防未成年人犯罪法31条「对拒不
+# 改正或者情节严重的」）。
 _CONDITION_CITE_RES = tuple(re.compile(p) for p in (
-    r"未经[^，。；]{0,10}", r"经[^，。；]{1,10}同意", r"书面同意",
+    r"未经[^，。；]{0,10}", r"经[^，。；]{1,16}同意", r"书面同意",
     # 867 增补：「没有法律、行政法规依据的」是整类禁止规范的
     # 前提，论断抽掉它作绝对化表述即偷换（support-044）。
     r"没有[^，。；]{0,14}依据",
     r"协商一致", r"根据[^，。；]{0,8}的请求", r"致使[^，。；]{0,10}不能",
     r"不能实现合同目的", r"合同目的不能实现",
     r"影响[^，。；]{0,10}实现", r"经催告",
-    r"在[^，。；]{1,40}的前提下", r"经[^，。；]{1,10}(?:批准|许可)"))
+    r"在[^，。；]{1,40}的前提下", r"经[^，。；]{1,10}(?:批准|许可)",
+    r"对[^，。；]{1,16}(?:拒不|情节严重)"))
 _CONDITION_WEAK_RES = tuple(re.compile(p) for p in (r"除外", r"除非"))
 _CONDITION_CLAIM_RES = tuple(re.compile(p) for p in (
-    r"根据[^，。；]{0,8}的请求", r"经[^，。；]{1,10}同意"))
+    r"根据[^，。；]{0,8}的请求", r"经[^，。；]{1,16}同意"))
 _CONDITION_CLAIM_WORDS = ("除外", "除非", "另有", "未经", "协商一致",
                           "书面同意", "致使", "同意", "催告", "如果")
 # 论断附加内容：引文外法律后果/程序词，只做降级信号。
@@ -4996,6 +5002,118 @@ def _subject_head(s):
     return head if len(head) >= 2 else s
 
 
+# --- v6.0 新增信号 21/23 的常量与辅助函数 ---
+# 信号 21 限定词丢弃：只认三类限定形态——(a) 双「非」并列
+# （「非主体、非关键性」；单「非」如「非法」是词本身，不是限定词，
+# 故不收）；(b) 「国家规定…的」；(c) 「超过＋数量」阈值，须排除
+# 「不超过／不得超过」（那是上限、不是阈值条件，a859-b03 实测）。
+_QUALIFIER_21_RES = (
+    ("non", re.compile(r"非[^，。；、]{1,8}、非[^，。；、]{1,8}")),
+    ("state", re.compile(r"国家规定[^，。；]{0,12}的")),
+    ("threshold", re.compile(
+        r"(?<![不得可])超过(?:[0-9]+|[零一二三四五六七八九十百千两]+)"
+        r"(?:日|月|年|元|倍|%)")),
+)
+_QUALIFIER_21_THRESH_RE = _QUALIFIER_21_RES[2][1]
+
+
+def _qualifier_dropped_21(kind, match, claim_clause):
+    """论断分句是否丢了该限定词：(a) 双非限定取每段首 2 字作裸词
+    （正则贪婪匹配会把后半段拖长，裸词只取词头才可靠），任一裸词
+    （或其非字形态）在论断分句里出现即算保留；(b)「国家规定」出现
+    即算保留；(c) 论断分句里仍有「超过＋数量」即算保留。"""
+    if kind == "non":
+        terms = [t[1:3] for t in match.group(0).split("、")]
+        terms = [t for t in terms if len(t) >= 2]
+        return bool(terms) and not any(
+            t in claim_clause or ("非" + t) in claim_clause
+            for t in terms)
+    if kind == "state":
+        return "国家规定" not in claim_clause
+    return not _QUALIFIER_21_THRESH_RE.search(claim_clause)
+
+
+# 信号 22 否定式丢弃：论断用「不需要／无需／不必／不用」否定引文事项。
+_NEGATE_REQ_21_RE = re.compile(
+    r"(?:不需要|无需|不必|不用|无须)([^，。；]{2,10})")
+_NEGATE_REQ_VERBS = ("采取", "进行", "实施", "履行", "办理", "提供", "给予")
+
+
+def _negated_part_in_cite_22(part, citation_text):
+    """被否定事项的一段是否在引文里：去 leading 动词后 ≥2 字且出现在
+    引文里，且引文本身不是以同样否定表述该事项（忠实转述不触发）。"""
+    stripped = re.sub(
+        r"^(?:" + "|".join(_NEGATE_REQ_VERBS) + r")", "", part)
+    if len(stripped) < 2 or stripped not in citation_text:
+        return None
+    if re.search(r"(?:不需要|无需|不必|不用|无须)"
+                 + re.escape(stripped), citation_text):
+        return None
+    return stripped
+
+
+# 信号 23 机关动作绑定：同一动作（确定／转交／保证／减收／免收／缓收），
+# 论断与引文各执一个机关主体、互不为同义词时判冲突。与 A2 朴素版
+# 「论断主语在引文中不存在」信号的区别：本信号只在两侧都明确断言了
+# 同一动作、且动作语境高度重合时才比对主体，不对孤立主语做存在性
+# 判定（A2 评估：朴素版在忠实转述对照上误报 86.7%，不可行）。
+_SIGNAL23_VERBS = ("确定", "转交", "保证", "减收", "免收", "缓收")
+_SIGNAL23_AGENCY = ("政府", "部门", "机构", "机关", "法院", "检察院",
+                     "委员会", "组织", "企业", "公司", "学校", "行政部门",
+                     "主管部门", "局", "中心")
+_SIGNAL23_MODAL_RE = re.compile(r"(?:应当|必须|可以|不得|有权|应|可)")
+_SIGNAL23_BOUND = "，。；："
+
+
+def _signal23_subject_span(clause, verb):
+    """抽动作的主体 span：返回 (主体, 起, 止)，起止为要从语境中剔除的
+    span（含「由」或情态词）。三路：①「由 X＋动词」；②情态词前最近
+    的主体（枚举主体以「、」相连须整体保留，边界只认，。；：）；
+    ③无由无情态时取动词前最近边界到动词的 span（≤20 字）。"""
+    vpos = clause.find(verb)
+    if vpos < 0:
+        return None
+    by = clause.rfind("由", 0, vpos)
+    if by >= 0:
+        s = clause[by + 1:vpos].strip()
+        if 2 <= len(s) <= 24:
+            return s, by, vpos
+        return None
+    m = None
+    for mm in _SIGNAL23_MODAL_RE.finditer(clause[:vpos]):
+        m = mm
+    if m:
+        start = max([clause.rfind(b, 0, m.start())
+                     for b in _SIGNAL23_BOUND] + [-1]) + 1
+        s = clause[start:m.start()].strip()
+        if 2 <= len(s) <= 24:
+            return s, start, m.end()
+        return None
+    start = max([clause.rfind(b, 0, vpos)
+                 for b in _SIGNAL23_BOUND] + [-1]) + 1
+    s = clause[start:vpos].strip()
+    if 2 <= len(s) <= 20:
+        return s, start, vpos
+    return None
+
+
+def _signal23_agency_like(s):
+    return bool(s) and (any(mk in s for mk in _SIGNAL23_AGENCY)
+                        or s in _SUBJECTS)
+
+
+def _signal23_window_grams(clause, span, verb):
+    """动词语境：剔除主体 span 后，取动词前后各 14 字的窗口算内容二元组。
+    整句分句会被前半句稀释（v6-005 实测：整句重合仅 0.18），窗口才
+    能抓住动作本身的语境。"""
+    ctx = clause[:span[0]] + clause[span[1]:]
+    vp = ctx.find(verb)
+    if vp < 0:
+        return set()
+    return _content_bigrams(
+        ctx[max(0, vp - 14):vp + len(verb) + 14])
+
+
 def tool_check_support(args):
     claim = _arg_str(args, "claim", required=True,
                      hint="下一步：请给出待判断的论断原文。").strip()
@@ -5039,6 +5157,11 @@ def tool_check_support(args):
     cite_bigrams = _content_bigrams(citation_text)
     coverage = (len(claim_bigrams & cite_bigrams) / len(claim_bigrams)
                 if claim_bigrams else 0.0)
+    # v6.0 沉默守卫用的逐分句覆盖（信号 1/5 的冲突须有引文实质触及论断；
+    # 后文 verdict 处复用，不再重算）。
+    _clause_cov_list = _clause_coverages(claim, cite_bigrams)
+    _best_clause_cov = max(
+        (c for _seg, c, _n in _clause_cov_list), default=0.0)
 
     # 信号 1：数字一致性（论断里的具体数字必须在引文中出现）
     claim_nums = [(v, _norm_unit(u)) for v, u in _extract_numbers(claim)]
@@ -5107,9 +5230,22 @@ def tool_check_support(args):
             # 判冲突的门槛：词面有基本重合，或论断一次塞进 ≥2 个
             # 引文没有的数字（短论断塞两个编造数字是典型造假形态，
             # 覆盖率会因论断太短而偏低，不能只看覆盖率——859 实测
-            # 两套金标各有一例卡在这条边界的两侧，按此复合门槛分开）
-            conflicts.append(f"论断中的数字 {desc} 未在引文中出现，"
-                             "数字依据可能不存在或张冠李戴")
+            # 两套金标各有一例卡在这条边界的两侧，按此复合门槛分开）。
+            # v6.0 沉默守卫（872 cannot_determine 4 题的根因）：附加数字
+            # 若贴在引文未规定的事项上，是引文沉默、不是数字造假——
+            # 冲突须有引文实质触及论断的守卫。论断没有实质分句被引文
+            # 覆盖（最佳分句覆盖 <0.5）时不判冲突，只留信号；但保留
+            # 859 造假形态——短论断塞 ≥2 个编造数字且整体覆盖 <0.2
+            # （金标 g41「十日内支付赔偿金一百万元」）仍判冲突。
+            _silence = _best_clause_cov < 0.5 \
+                and not (len(add_nums) >= 2 and coverage < 0.2)
+            if _silence:
+                signals.append(f"论断中的数字 {desc} 未在引文中出现，"
+                               "但引文未就该数字所涉事项作出规定，"
+                               "请人工核对")
+            else:
+                conflicts.append(f"论断中的数字 {desc} 未在引文中出现，"
+                                 "数字依据可能不存在或张冠李戴")
         elif add_nums:
             # 论断与引文整体几乎无关、且只有一个数字对不上时，
             # 「数字不在引文中」是弱证据：引文可能根本讲的是另一
@@ -5426,7 +5562,12 @@ def tool_check_support(args):
             and (len(missing_conds) >= 2
                  or (missing_conds and not claim_keeps_condition)) \
             and _cond_clause_overlap(claim, cond_text,
-                                     missing_conds) >= 0.3:
+                                     missing_conds) >= 0.3 \
+            and _best_clause_cov >= 0.5:
+        # v6.0 沉默守卫（与信号 1 同理）：条件偷换须以论断确实在转述
+        # 那个带条件的规则为前提——论断讲的根本是另一回事（如 危化品
+        # 37 条的「备案」对「采购／经营」）时，丢条件不是偷换，是引文
+        # 沉默。最佳实质分句覆盖 <0.5 时不判冲突（q02 的 0.54 不受影响）。
         conflicts.append("条件偷换：引文设有条件"
                          f"（如「{missing_conds[0].pattern}」等 "
                          f"{len(missing_conds)} 处），论断未保留这些条件、"
@@ -5853,6 +5994,143 @@ def tool_check_support(args):
             conflicts.append(f"范围扩张：论断另加了「其他{m_alt.group(1)}」，"
                              "引文并无这一替代项，适用范围被扩大")
 
+    # 信号 21（v6.0 新增）：限定词丢弃——论断复述引文某分句的规则，
+    # 却丢了贴在该规则上的限定词，把有条件的规则说成无条件的
+    # （v6-002「超过十日」、v6-008「国家规定禁止通过内河运输的」、
+    # v6-015「非主体、非关键性」）。判定须同时满足：论断分句与含
+    # 限定词的引文分句词面重合 ≥0.6（a859-b03 实测：0.5 的重合是另
+    # 一子规则的复述，不是本分句的复述），且论断分句里找不到限定词
+    # 本身。反例对照：忠实转述保留限定词时不触发（v6-c01..c08 全过）。
+    if coverage >= 0.2:
+        _qual_hit = None
+        for _cite_clause in re.split(r"[。；]", citation_text or ""):
+            _cite_clause = _cite_clause.strip()
+            if not _cite_clause:
+                continue
+            _cite_grams = _content_bigrams(_cite_clause)
+            if not _cite_grams:
+                continue
+            for _kind, _pat in _QUALIFIER_21_RES:
+                for _m in _pat.finditer(_cite_clause):
+                    _best_cc, _best_cov = None, 0.0
+                    for _cc in re.split(r"[，。；;]", claim or ""):
+                        _cc = _cc.strip()
+                        _grams = _content_bigrams(_cc)
+                        if len(_grams) < 4:
+                            continue
+                        _cov = len(_grams & _cite_grams) / len(_grams)
+                        if _cov > _best_cov:
+                            _best_cc, _best_cov = _cc, _cov
+                    if _best_cc is not None and _best_cov >= 0.6 \
+                            and _qualifier_dropped_21(_kind, _m, _best_cc):
+                        _qual_hit = (_m.group(0)[:12], _best_cov)
+                        break
+                if _qual_hit:
+                    break
+            if _qual_hit:
+                break
+        if _qual_hit:
+            conflicts.append(f"限定词丢弃：论断复述的规则在引文里带有"
+                             f"限定「{_qual_hit[0]}…」，论断却把限定丢了、"
+                             "按无条件结论表述，适用范围已被改动")
+
+    # 信号 22（v6.0 新增）：否定式丢弃——论断用「不需要／无需／不必／
+    # 不用」否定引文明定的事项（如 v6-004「不需要采取控制、净化、
+    # 消灭措施」对引文「预防与控制、净化、消灭相结合」）。只认被否定
+    # 的事项确实在引文里（按「、／和／或」拆段、去 leading 动词后任一
+    # 段在引文中出现），且论断分句与引文词面重合 ≥0.4；引文本身也以
+    # 同样否定表述该事项时（忠实转述）不触发。反例对照：金标「无需证
+    # 明损失」类——被否定事项不在引文里，不触发。
+    if coverage >= 0.2:
+        for _m in _NEGATE_REQ_21_RE.finditer(claim):
+            _x = _m.group(1)
+            _parts = [p for p in re.split(r"[、和或及与]", _x)
+                      if len(p) >= 2]
+            _hit = None
+            for _p in _parts:
+                _hit = _negated_part_in_cite_22(_p, citation_text)
+                if _hit:
+                    break
+            if not _hit:
+                continue
+            _seg_cov = 0.0
+            for _sm in re.finditer(r"[^，。；;]+", claim or ""):
+                if _sm.start() <= _m.start() < _sm.end():
+                    _grams = _content_bigrams(_sm.group(0))
+                    if _grams:
+                        _seg_cov = len(_grams & cite_bigrams) / len(_grams)
+                    break
+            if _seg_cov >= 0.4:
+                conflicts.append(f"否定式丢弃：引文明定「{_hit}」是该规则"
+                                 "的一部分，论断却称不需要／无需该事项，"
+                                 "把引文的要求抹掉了")
+                break
+
+    # 信号 23（v6.0 新增）：机关动作绑定——同一动作（确定／转交／保证／
+    # 减收／免收／缓收），论断与引文各执一个机关主体、互不为同义词时
+    # 判冲突（v6-005 确定主体、v6-009 转交主体、v6-010 减免对象、
+    # v6-018 保证主体）。守卫：两侧主体须均为机关类措辞、动作语境
+    # （动词前后 14 字窗口）重合 ≥0.5 且共享 ≥4 个二元组；同义词表
+    # 内的主体对调不判冲突。反例对照：忠实转述（主体一致）不触发
+    # （v6-c01..c08 全过）；制定／承担／支付等动词不在本信号动词表内，
+    # 仍走信号 19。
+    if coverage >= 0.2:
+        _s23_hit = None
+        for _verb in _SIGNAL23_VERBS:
+            for _cc in re.split(r"[。；]", claim or ""):
+                _cc = _cc.strip()
+                if _verb not in _cc:
+                    continue
+                _got_c = _signal23_subject_span(_cc, _verb)
+                if not _got_c:
+                    continue
+                _sc, _cs, _ce = _got_c
+                if not _signal23_agency_like(_sc):
+                    continue
+                _cg = _signal23_window_grams(_cc, (_cs, _ce), _verb)
+                if len(_cg) < 4:
+                    continue
+                for _tc in re.split(r"[。；]", citation_text or ""):
+                    _tc = _tc.strip()
+                    if _verb not in _tc:
+                        continue
+                    _got_t = _signal23_subject_span(_tc, _verb)
+                    if not _got_t:
+                        continue
+                    _st, _ts, _te = _got_t
+                    if not _signal23_agency_like(_st):
+                        continue
+                    if _same_subject(_sc, _st):
+                        continue
+                    _tg = _signal23_window_grams(_tc, (_ts, _te), _verb)
+                    _shared = _cg & _tg
+                    if len(_shared) >= 4 \
+                            and len(_shared) >= 0.5 * len(_cg):
+                        _s23_hit = (_verb, _sc, _st)
+                        break
+                if _s23_hit:
+                    break
+            if _s23_hit:
+                break
+        if _s23_hit:
+            _verb, _sc, _st = _s23_hit
+            conflicts.append(f"机关动作绑定冲突：动作「{_verb}」在引文中由"
+                             f"「{_st}」，论断却由「{_sc}」，实施主体不同")
+
+    # 信号 24（v6.0 新增）：条件否定——引文以「具有 X」为适用条件，
+    # 论断却作「不具有 X」（v6-013「不具有竞争关系」对引文「具有竞争
+    # 关系的经营者」）。只认「具有」引出的条件短语（2–12 字），否定
+    # 前缀限 不／未。已知窄口径：论断在否定范围句里忠实转述「不具有
+    # X 的经营者不受本条约束」时亦会触发（见 README 已知边界）。
+    if coverage >= 0.2:
+        for _m in re.finditer(r"具有([^，。；]{2,12})",
+                              citation_text or ""):
+            _stem = "具有" + _m.group(1)
+            if ("不" + _stem) in claim or ("未" + _stem) in claim:
+                conflicts.append(f"条件否定：引文以「{_stem}」为适用条件，"
+                                 f"论断却作「不{_stem}」，适用条件被反转")
+                break
+
     # 信号 5b（872 新增，只降级）：后果条件丢失——引文以「造成严重
     # 后果」「情节严重」等为适用前提，论断摘了后果、丢了前提
     # （041：调解员未履行保密义务「造成严重后果」才罚，论断按
@@ -5891,7 +6169,7 @@ def tool_check_support(args):
     # 全部实质分句覆盖 ≥0.5；有分句未覆盖时降为 partial；整体
     # 重合 ≥0.28 但无任何实质分句被覆盖时（弥散重合）不再给
     # partial，落 cannot_determine。
-    clause_cov = _clause_coverages(claim, cite_bigrams)
+    clause_cov = _clause_cov_list
     all_clauses_covered = bool(clause_cov) and all(
         c >= 0.5 for _seg, c, _n in clause_cov)
     any_clause_covered = any(
@@ -5996,7 +6274,7 @@ def tool_check_support(args):
                       "无从判定；如需判断请先把问句改写成陈述句）")
     return {
         "schema": RESULT_SCHEMA, "tool": "check_support",
-        "method": "lexical_heuristic_v5.0",
+        "method": "lexical_heuristic_v6.0",
         "claim": claim, "citation": citation_meta or {"text_provided": True},
         "citation_text": citation_text,
         "verdict": verdict, "verdict_zh": verdict_zh,
@@ -6148,9 +6426,10 @@ TOOLS = [
     {
         "name": "check_support",
         "description": "蕴含初筛（启发式，非语义判定）：判断一条引注是否大体支持"
-                       "某个论断。方法为零依赖词面启发式 v5.0（关键词覆盖、逐分句核对、"
+                       "某个论断。方法为零依赖词面启发式 v6.0（关键词覆盖、逐分句核对、"
                        "数字一致性、否定极性冲突、情态极性反转、排他性限定、条件偷换、"
-                       "单位偷换、主体偷换、机关对调、范围扩张、数量边界方向），"
+                       "单位偷换、主体偷换、机关对调、范围扩张、数量边界方向、"
+                       "限定词丢弃、否定式丢弃、机关动作绑定、条件否定），"
                        "输出 supports/partial/unsupported/cannot_determine 四档"
                        "＋逐条理由。重要：这是初筛，不能替代人工判断；"
                        "每次输出都带此口径说明。",

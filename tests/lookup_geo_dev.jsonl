@@ -1,0 +1,11 @@
+{"id": "geo-001", "query": "《唐山市志愿服务条例》第十九条规定了什么", "expected_law": "唐山市志愿服务条例"}
+{"id": "geo-002", "query": "赤峰市优化营商环境条例第四十四条讲的是什么内容", "expected_law": "赤峰市优化营商环境条例"}
+{"id": "geo-003", "query": "《辽宁省电力设施保护条例》第一条", "expected_law": "辽宁省电力设施保护条例"}
+{"id": "geo-004", "query": "黑龙江省教育督导条例", "expected_law": "黑龙江省教育督导条例"}
+{"id": "geo-005", "query": "河北省志愿服务条例", "expected_law": "河北省志愿服务条例"}
+{"id": "geo-c01", "query": "《志愿服务条例》", "expected_law": "志愿服务条例"}
+{"id": "geo-c02", "query": "《优化营商环境条例》", "expected_law": "优化营商环境条例"}
+{"id": "geo-c03", "query": "民法典第577条", "expected_law": "中华人民共和国民法典"}
+{"id": "geo-c04", "query": "《中华人民共和国公司法》", "expected_law": "中华人民共和国公司法"}
+{"id": "geo-c05", "query": "山西省实施《渔业法》办法", "expected_law": "山西省实施《中华人民共和国渔业法》办法"}
+{"id": "geo-c06", "query": "《民法典》第五百七十七条", "expected_law": "中华人民共和国民法典"}

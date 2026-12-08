@@ -55,7 +55,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 SERVER_NAME = "cn-law-verify"
-SERVER_VERSION = "0.5.12"
+SERVER_VERSION = "0.5.13"
 RESULT_SCHEMA = "cn-law-verify/result@1"
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -407,18 +407,39 @@ _NAME_EXT_KEYWORDS = ("实施条例", "实施细则", "条例", "细则", "规�
 
 
 def _name_mismatch_rest(name, title):
-    """所给法名＝定位到的法规名＋实质后缀时，返回多出的部分；否则 None。
+    """所给法名＝定位到的法规名＋多出部分时，返回多出的部分；否则 None。
 
     859 新增（防御性）：包含匹配命中的若是「《民法典》被写成
     《民法典实施条例》」这类多后缀名称，定位到的其实是另一部法规，
     核验结论必须显式提示，不能默默按定位到的法规出结论。
+    A12（2026-12-08）泛化：除「中华人民共和国」国名前缀外的任何
+    多出部分都算 mismatch。872 实测：问《唐山市志愿服务条例》、
+    库里只有《志愿服务条例》，多出「唐山市」此前因不含实质后缀
+    关键词而不被标记，快照腿直接把无地名条例当成本法返回（地名丢失）。
     """
     if not title or name == title or title not in (name or ""):
         return None
     rest = name.replace(title, "", 1).strip("（）()·、，,：:；;【】[]《》 ")
-    if rest and any(k in rest for k in _NAME_EXT_KEYWORDS):
+    if rest and rest != "中华人民共和国":
         return rest
     return None
+
+
+def _geo_prefix_adsorption(name, title):
+    """库标题是所问名的严格后缀、且多出的前缀不是国名前缀时为吸附。
+
+    A12（2026-12-08）：问《唐山市志愿服务条例》、库里只有
+    《志愿服务条例》时，instr 分支（库标题是所问名的子串）会把无
+    地名条例当成命中——那是另一部法（872 lookup-039/113 实测）。
+    仅当多出的前缀恰为「中华人民共和国」时才是同一部法的全名问法
+    （如问「中华人民共和国公司法」、库标题「公司法」），不算吸附。
+    后缀多出（问本法、库里只有本法，如「民法典实施条例」→「民法典」）
+    不走本判定，保持旧行为（返回＋name_mismatch 标记）。
+    """
+    if not title or name == title or not name.endswith(title):
+        return False
+    prefix = name[:-len(title)].strip("（）()·、，,：:；;【】[]《》 ")
+    return bool(prefix) and prefix != "中华人民共和国"
 
 
 def find_law(law_name):
@@ -2858,6 +2879,10 @@ def snapshot_find_law(name):
                 ("%" + _like_escape(name) + "%", name)).fetchall()
     finally:
         conn.close()
+    if not exact:
+        # A12：非精确命中时，排除地名前缀吸附行（见 _geo_prefix_adsorption）。
+        rows = [r for r in rows
+                if not _geo_prefix_adsorption(name, r["title"])]
     if not rows:
         return None
     if exact:

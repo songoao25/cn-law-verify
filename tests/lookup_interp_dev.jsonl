@@ -1,0 +1,14 @@
+{"id": "int-001", "query": "最高人民法院关于适用《民法典》婚姻家庭编的解释（一）第 80 条", "expected_law": "最高人民法院关于适用《中华人民共和国民法典》婚姻家庭编的解释（一）", "expected_article": "第八十条"}
+{"id": "int-002", "query": "查一下最高人民法院关于适用《中华人民共和国民法典》时间效力的若干规定", "expected_law": "最高人民法院关于适用《中华人民共和国民法典》时间效力的若干规定", "expected_article": null}
+{"id": "int-003", "query": "帮我查一下国务院关于实施《公司法》注册资本登记管理制度的规定第6条", "expected_law": "国务院关于实施《中华人民共和国公司法》注册资本登记管理制度的规定", "expected_article": "第六条"}
+{"id": "int-004", "query": "查一下最高人民法院关于办理减刑、假释案件审查财产性判项执行问题的规定", "expected_law": "最高人民法院关于办理减刑、假释案件审查财产性判项执行问题的规定", "expected_article": null}
+{"id": "int-005", "query": "最高人民法院关于适用《中华人民共和国民法典》总则编若干问题的解释第3条", "expected_law": "最高人民法院关于适用《中华人民共和国民法典》总则编若干问题的解释", "expected_article": "第三条"}
+{"id": "int-006", "query": "最高人民法院关于适用《中华人民共和国刑事诉讼法》的解释第一百二十条", "expected_law": "最高人民法院关于适用《中华人民共和国刑事诉讼法》的解释", "expected_article": "第一百二十条"}
+{"id": "int-007", "query": "查一下最高人民法院关于适用《民法典》物权编的解释（一）第2条", "expected_law": "最高人民法院关于适用《中华人民共和国民法典》物权编的解释（一）", "expected_article": "第二条"}
+{"id": "int-c01", "query": "山西省实施《渔业法》办法第22条", "expected_law": "山西省实施《中华人民共和国渔业法》办法", "expected_article": "第二十二条"}
+{"id": "int-c02", "query": "《民法典》第五百七十七条", "expected_law": "中华人民共和国民法典", "expected_article": "第五百七十七条"}
+{"id": "int-c03", "query": "民法典第577条", "expected_law": "中华人民共和国民法典", "expected_article": "第五百七十七条"}
+{"id": "int-c04", "query": "《中华人民共和国公司法》第六条", "expected_law": "中华人民共和国公司法", "expected_article": "第六条"}
+{"id": "int-c05", "query": "查一下民法典", "expected_law": "中华人民共和国民法典", "expected_article": null}
+{"id": "int-c06", "query": "《志愿服务条例》第十九条", "expected_law": "志愿服务条例", "expected_article": "第十九条"}
+{"id": "int-c07", "query": "《公司法》第三条的规定是什么", "expected_law": "中华人民共和国公司法", "expected_article": "第三条"}

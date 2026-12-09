@@ -55,7 +55,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 SERVER_NAME = "cn-law-verify"
-SERVER_VERSION = "0.5.13"
+SERVER_VERSION = "0.5.14"
 RESULT_SCHEMA = "cn-law-verify/result@1"
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -3975,6 +3975,11 @@ _LAW_ALIASES = {
     "招投标法": "中华人民共和国招标投标法",
     "电商法": "中华人民共和国电子商务法",
     "身份证法": "中华人民共和国居民身份证法",
+    "渔业法": "中华人民共和国渔业法",
+    # 872 短板 4（2026-12-09）：「渔业法」是《中华人民共和国渔业法》
+    # 的标准短名，此前只靠服务端 flk 兜底展开、Worker 端无此路，
+    # 致 Worker 裸内嵌重构（山西省实施《渔业法》办法）无法展开内名；
+    # 收表后两端均直查即得（flk 实时腿已核实目标唯一且可解析）。
     "噪声法": "中华人民共和国噪声污染防治法",
     "药品法": "中华人民共和国药品管理法",
     "保密法": "中华人民共和国保守国家秘密法",
@@ -4107,12 +4112,44 @@ _LOOKUP_ARTICLE_RE = re.compile(
     r"第?\s*([0-9]+|[零一二三四五六七八九十百千两]+)\s*条"
     r"(?:\s*之\s*([0-9]+|[零一二三四五六七八九十百千两]+))?")
 _LOOKUP_FILLER_RE = re.compile(
-    r"(帮我|请)?(查一?下|查询|看看|看一下|搜索|检索)?|是什么|怎么规定|"
-    r"规定的?|原文|内容|全文|讲的是什么|说的是什么|了|吗|呢|[？?。，、\s]")
+    r"(帮我|请)?(查一?下|查询|看看|看一下|搜索|检索)?|是什么|"
+    r"原文|内容|全文|讲的是什么|说的是什么|了|吗|呢|[？?。，\s]")
 # 867：「的」不再全局删除——它会把法名内部的「的」一并删掉
 # （「关于…若干问题的解释」→「…若干问题解释」，865 lookup 长名
 # 司法解释因此查无此法）；句尾的「的」由 parse_lookup_query 末尾
 # rstrip 处理。
+# 872 短板 4（2026-12-09）：「怎么规定／规定的?」与「、」亦不再
+# 全局删除——「…执行问题的规定」里的「规定」与「减刑、假释」里的
+# 「、」都是法名本身，旧正则会把司法解释全名削成查无此法的残名
+# （867 lookup-137 实测）。含「规定」的问句尾巴改走 _strip_tail_filler
+# （只剥问句尾、且剥完须仍以法规名后缀收尾，否则原样保留）。
+_LAW_NAME_SUFFIXES = ("法", "典", "条例", "规定", "办法", "细则",
+                      "规则", "解释", "通则", "章程", "决定", "意见",
+                      "通知", "公告")
+_TAIL_TOKEN_RE = re.compile(
+    r"怎么规定|规定[了呢吗]?|是什么|讲的是什么|说的是什么|"
+    r"原文|内容|全文|什么|怎么|如何|[了呢吗的？?。，\s]")
+
+
+def _strip_tail_filler(name):
+    """只剥法名末尾的问句尾巴（「怎么规定的」「规定了什么」等）。
+
+    从末尾起逐个剥 token，剥完须仍以法规名后缀收尾才认——
+    「……执行问题的规定」剥「规定」后剩「……执行问题」不收尾，
+    故「规定」保留；「民法典规定了什么」剥尽后剩「民法典」收尾，
+    故剥掉。剥不动或剥完不收尾时原样返回，不损坏法名。
+    """
+    m = re.compile(r"(?:" + _TAIL_TOKEN_RE.pattern + r")+$").search(name)
+    if not m or m.start() == 0:
+        return name
+    toks = [t.group(0) for t in _TAIL_TOKEN_RE.finditer(name[m.start():])]
+    if not toks:
+        return name
+    for drop in range(len(toks), 0, -1):
+        head = name[:m.start()] + "".join(toks[:len(toks) - drop])
+        if head.endswith(_LAW_NAME_SUFFIXES):
+            return head
+    return name
 
 
 def _expand_inner_law_name(iname):
@@ -4159,13 +4196,28 @@ def parse_lookup_query(query):
                 # 前缀先剥填充词（「查一下新疆…实施」→「新疆…实施」，
                 # 865 lookup-136 实测填充词混进了重构法名）。
                 prefix = _LOOKUP_FILLER_RE.sub("", q[:j]).strip(" 《》")
-                m_suf = re.match(r"(办法|条例|规定|细则|规则)",
-                                 q[end:])
-                full = _expand_inner_law_name(law_name) \
-                    if prefix.endswith(("实施", "执行", "贯彻")) \
-                    and m_suf else None
-                if not full and prefix.endswith(("实施", "执行", "贯彻")) \
-                        and m_suf:
+                # 872 短板 4：后缀不只紧贴内层 》 的单个词——司法解释类
+                # 「…适用《民法典》婚姻家庭编的解释（一）」「…实施
+                # 《公司法》注册资本登记管理制度的规定」在内层 》 与
+                # 终结词（解释／规定…）之间还有描述性中段；中段 ≤40 字、
+                # 不含书名号与条号才认。前缀动词亦扩「适用」（关于适用
+                # 《民法典》…的解释一类），终结词扩「解释」。
+                m_suf = re.match(
+                    r"([^《》]{0,40}?(?:办法|条例|规定|细则|规则|解释))"
+                    r"((?:（[^）]{0,10}）)?)", q[end:])
+                suf_mid = ""
+                suf_ok = False
+                if m_suf:
+                    kw = re.search(r"(办法|条例|规定|细则|规则|解释)$",
+                                   m_suf.group(1))
+                    suf_mid = m_suf.group(1)[:kw.start()] if kw else ""
+                    suf_ok = not _LOOKUP_ARTICLE_RE.search(suf_mid)
+                full = None
+                if prefix.endswith(("实施", "执行", "贯彻", "适用")) \
+                        and suf_ok:
+                    full = _expand_inner_law_name(law_name)
+                if not full and prefix.endswith(
+                        ("实施", "执行", "贯彻", "适用")) and suf_ok:
                     # 本地全集没有内层法（如渔业法不在快照内）时，
                     # 用 flk 官方检索取其全名再重构。
                     try:
@@ -4174,15 +4226,21 @@ def parse_lookup_query(query):
                             full = found["title"]
                     except Exception:
                         full = None
-                if full and m_suf:
+                if full and m_suf and suf_ok:
                     law_name = (prefix + "《" + full + "》"
-                                + m_suf.group(1))
-                    rest = q[end + len(m_suf.group(1)):]
-                    am = _LOOKUP_ARTICLE_RE.search(rest)
+                                + m_suf.group(1) + m_suf.group(2))
+                    rest = q[end + len(m_suf.group(1))
+                             + len(m_suf.group(2)):]
+                    r2 = _LOOKUP_FILLER_RE.sub("", rest).strip(" 《》")
+                    if r2 == "":
+                        return law_name, None, None, "bracket"
+                    am = _LOOKUP_ARTICLE_RE.match(r2)
                     if am:
                         return law_name, cn_to_int(am.group(1)), \
                             cn_to_int(am.group(2)) if am.group(2) \
                             else None, "bracket"
+                    # 后缀后还有别的文字（如「规定了什么」）：法名
+                    # 本身已重构正确，按法规级返回，不回落母法。
                     return law_name, None, None, "bracket"
             rest = q[:j] + q[end:]
             am = _LOOKUP_ARTICLE_RE.search(rest)
@@ -4199,6 +4257,10 @@ def parse_lookup_query(query):
             return law_name, cn_to_int(am.group(1)), \
                 cn_to_int(am.group(2)) if am.group(2) else None, "inline"
     law_name = _LOOKUP_FILLER_RE.sub("", q).strip("《》 ")
+    # 872 短板 4：问句尾巴（「怎么规定的」「规定了什么」）只在末尾剥，
+    # 且剥完须仍以法规名后缀收尾（见 _strip_tail_filler），不损坏
+    # 以「规定」结尾的法规全名。
+    law_name = _strip_tail_filler(law_name)
     law_name = law_name.rstrip("的")
     if not law_name:
         raise SourceError(f"无法从「{query}」中解析出法名")

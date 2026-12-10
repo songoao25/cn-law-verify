@@ -16,3 +16,7 @@
 {"expected_law": "中华人民共和国城市房地产管理法", "id": "t16", "query": "城市房地產管理法第1条"}
 {"expected_law": "中华人民共和国民事诉讼法", "id": "t17", "query": "民诉珐第64条"}
 {"expected_law": "中华人民共和国海洋环境保护法", "id": "t18", "query": "海洋环境保护护法第1条"}
+{"expected_law": "中华人民共和国渔业法", "id": "t19", "query": "业渔法第8条"}
+{"expected_law": "中华人民共和国公路法", "id": "t20", "query": "路公法第1条"}
+{"expected_law": "中华人民共和国邮政法", "id": "t21", "query": "油政法第1条"}
+{"expected_law": "中华人民共和国航道法", "id": "t22", "query": "杭道法第1条"}

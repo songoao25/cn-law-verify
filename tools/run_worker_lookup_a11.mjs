@@ -5,7 +5,7 @@
  * D1 桩：node:sqlite 只读打开本地 snapshot.db（与 D1 同步后内容一致），
  * law_names 为 TEMP 表（快照标题全集；Worker 代码另行并入简称表目标，
  * 与 lawNameForms 的 D1 行为一致）。toolLookup 走 D1 快照通道，无实时腿。
- * 判定口径与服务端 tests/run_lookup_typo_dev.py 相同：18/18 才算通过。
+ * 判定口径与服务端 tests/run_lookup_typo_dev.py 相同：22/22 才算通过。
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";

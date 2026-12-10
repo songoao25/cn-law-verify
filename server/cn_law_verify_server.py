@@ -55,7 +55,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 SERVER_NAME = "cn-law-verify"
-SERVER_VERSION = "0.5.14"
+SERVER_VERSION = "0.5.15"
 RESULT_SCHEMA = "cn-law-verify/result@1"
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -2852,6 +2852,27 @@ def _title_extra_suffix(name, title):
         rest = t2[len(n2):].strip("（）()·、，,：:；;【】[]《》 ")
         if rest and any(k in rest for k in _NAME_EXT_KEYWORDS):
             return rest
+    # A14（2026-12-10）：所给名嵌在定位名书名号内、前后另有实质文字
+    # 时也是衍生法规（山西省实施《中华人民共和国渔业法》办法 vs
+    # 渔业法：旧实现只认「所给名＋后缀」型标题，内嵌型漏判，867
+    # 守卫不触发、快照条文被当成本法返回，873 lookup-014/091
+    # 实测）。内嵌文本与所给名比对时两侧都剥国名前缀；所给名与
+    # 定位名全等时上方的 t2 == n2 已返回，不会误伤复合名本身。
+    open_idx = t2.find("《")
+    close_idx = t2.find("》", open_idx + 1) if open_idx >= 0 else -1
+    if open_idx >= 0 and close_idx > open_idx:
+        inner = t2[open_idx + 1:close_idx]
+        inner2 = inner[len("中华人民共和国"):] \
+            if inner.startswith("中华人民共和国") else inner
+        if inner2 == n2 or inner == name:
+            rest = (t2[:open_idx] + t2[close_idx + 1:]).strip(
+                "（）()·、，,：:；;【】[]《》 ")
+            # 余文末尾可能挂着「（一）」这类序号括号，先整段剥掉再
+            # 判关键词，否则余文会以悬空的「（一」收尾。
+            rest = re.sub(r"[（(][^（）()]*[）)]$", "", rest).strip(
+                "（）()·、，,：:；;【】[]《》 ")
+            if rest and any(k in rest for k in _NAME_EXT_KEYWORDS):
+                return rest
     return None
 
 
@@ -3012,7 +3033,8 @@ def tool_get_law(args):
         # 个别法规的官方目录树只到章/节层级、不含条级节点；
         # 快照收录了该法时以快照切条数为准并注明，否则如实置空。
         snap_law = snapshot_find_law(clean_title(details.get("title")))
-        if snap_law is not None and not snap_law.get("name_mismatch"):
+        if snap_law is not None and not snap_law.get("name_mismatch") \
+                and not snap_law.get("title_extra"):
             article_count = snap_law["article_count"]
             count_note = "官方目录树未细化到条，条数取自本地快照切条计数"
         elif snap_law is not None:
@@ -3790,6 +3812,20 @@ _NEAR_NAME_DIST_SHORT = 1       # 短名至多差 1 字
 _NEAR_NAME_DIST_LONG = 2        # 更长的法名至多差 2 字
 
 
+def _is_exact_law_name(name):
+    """候选名是否无歧义地指一部已知法规（全名本身或唯一短名）。
+
+    A14（2026-12-10）：归一化候选按序产出，原名在首位；任一候选
+    在法名全集里只对应一部法规时，它就是确定的法名——即使后续
+    候选被叠字去重等步骤改坏，也不该再被采用。873 lookup-031
+    的教训：原名本就是精确全名，只因末位候选被错改就走进纠错梯。
+    """
+    if not name:
+        return False
+    titles = _law_name_forms().get(name)
+    return titles is not None and len(titles) == 1
+
+
 def _near_name_match(name, alias_only=False):
     """在已知法名全集里给 name 找近名 → (kind, payload)。
 
@@ -3801,6 +3837,12 @@ def _near_name_match(name, alias_only=False):
         时，只认简称形态的候选（简称表键）——防「行复法」被
         全名形式吸走、也防简称落到不相关的长名上；真正的简称
         展开走 _abbrev_expand，不走这条路。
+    A14（2026-12-10）：alias_only 再放行短名形式（≤4 字）：邮政法／
+        航道法／公路法这类法规短名本身不是简称表键，旧口径把它
+        们挡在门外，同音（油政法）与字序颠倒（路公法）因此无候选
+        而直查官方源报错（873 typo 8/12）。≤4 字形式全是短名或
+        简称，不含长全名，放行不恢复 872 要防的长名吸附（长名仍
+        被长度差过滤）。
     """
     forms = _law_name_forms()
     if not forms or not name:
@@ -3815,7 +3857,8 @@ def _near_name_match(name, alias_only=False):
              else _NEAR_NAME_DIST_LONG)
     best = {}   # 法规全名 -> (最小编辑距离, 命中形式)
     for form, titles in forms.items():
-        if alias_only and form not in _LAW_ALIASES:
+        if alias_only and form not in _LAW_ALIASES \
+                and len(form) > _NEAR_NAME_SHORT_LEN:
             continue
         if abs(len(form) - len(name)) > limit:
             continue
@@ -4376,7 +4419,15 @@ def tool_lookup(args):
     # 替换），归一化形态作为后续简称映射／可解析判断／纠错梯的基准；
     # 无变化时即原名，旧行为零变化。归一化本身不改法名语义——候选
     # 是否命中仍由后续精确解析判定，归一化只是不再让错别字直查官方源。
-    norm_name = _normalize_law_name_candidates(law_name)[-1]
+    # A14（2026-12-10）：末位候选未必是原名——叠字去重会把合法的
+    # 「国国」边界也压掉（中华人民共和国国籍法→中华人民共和国籍法），
+    # 末位一旦被错改，后续可解析判断与纠错梯全跑在错名上（873
+    # lookup-031 实测：原名精确全名仍被近名 tie 拒答）。任一候选恰
+    # 为已知法规名（全名或唯一短名）时取最先命中的那一个；无一命中
+    # 时才沿用末位（旧行为）。
+    _norm_cands = _normalize_law_name_candidates(law_name)
+    norm_name = next((c for c in _norm_cands if _is_exact_law_name(c)),
+                     _norm_cands[-1])
     alias_hit = _LAW_ALIASES.get(norm_name) or _LAW_ALIASES.get(law_name)
     lookup_name = alias_hit or norm_name
     notes = []

@@ -25,6 +25,7 @@ const SETS = {
   v4: "tests/support_v4_dev.jsonl",
   a8: "tests/support_a8_dev.jsonl",
   v6: "tests/support_v6_dev.jsonl",
+  v7: "tests/support_v7_dev.jsonl",
 };
 
 function parseArgs(argv) {
@@ -100,7 +101,7 @@ for (const name of opts.sets) {
     if (compare) {
       // 比对键与服务端 verdicts 文件一致：短集名|id（如 v6|v6-001）。
       const prefix = { v5: "v5", gold: "gold", adv: "adv",
-                       v4: "v4", a8: "a8", v6: "v6" }[name];
+                       v4: "v4", a8: "a8", v6: "v6", v7: "v7" }[name];
       const srv = compare[`${prefix}|${row.id}`];
       if (srv !== undefined && srv !== got) {
         diffs.push([name, row.id, row.expected, srv, got]);
@@ -112,7 +113,8 @@ for (const name of opts.sets) {
   totalN += rows.length;
   if (okN !== rows.length) exitCode = 1;
   const label = { v5: "v5 开发集", gold: "金标集", adv: "对抗集",
-                  v4: "v4 开发集", a8: "A8 探针集", v6: "v6 开发集" }[name];
+                  v4: "v4 开发集", a8: "A8 探针集", v6: "v6 开发集",
+                  v7: "v7 开发集" }[name];
   console.log(`${label}（Worker）：${okN}/${rows.length}`);
   for (const cat of [...cats.keys()].sort()) {
     const [o, n] = cats.get(cat);

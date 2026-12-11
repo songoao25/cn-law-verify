@@ -55,7 +55,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 SERVER_NAME = "cn-law-verify"
-SERVER_VERSION = "0.5.15"
+SERVER_VERSION = "0.5.16"
 RESULT_SCHEMA = "cn-law-verify/result@1"
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -4553,7 +4553,9 @@ _SUPPORT_DISCLAIMER = ("本结论由零依赖词面启发式生成（关键词�
                        "数字一致性、否定极性冲突、情态极性反转、排他性限定、"
                        "条件偷换、单位偷换、主体偷换、机关对调、范围扩张、"
                        "数量边界方向、限定词丢弃、否定式丢弃、机关动作绑定、"
-                       "条件否定十六类信号），"
+                       "条件否定、情态强度升级、定语丢弃、区间定额化、"
+                       "职权列举扩项、程序前置丢弃、肯定动作否定、附加义务分句"
+                       "二十三类信号），"
                        "只是初筛，不是语义判定，不能替代人工判断；"
                        "引注是否真正支持论断，请结合条文全文与案件事实"
                        "人工复核。")
@@ -4581,7 +4583,12 @@ def _claim_exempts(claim):
             return True
     return False
 _PROHIBIT_RE = re.compile(r"(不得|禁止|不准)")
-_PERMIT_RE = re.compile(r"(可以|有权)")
+# v7.0：许可表述补「允许」——873 support 明确矛盾主张「在私人交往
+# 和通信中涉及国家秘密是允许的」对引文「禁止……涉及国家秘密」，
+# 旧表只有可以/有权、认不出「允许」这一许可表述，漏判成支持。
+# 肯定守卫（_permit_affirmed）同步补「允许」，避免引文原样许可
+# 「允许＋动作」时被误判（与可以/有权同理）。
+_PERMIT_RE = re.compile(r"(可以|有权|允许)")
 _NUMBER_RE = re.compile(
     r"([0-9]+(?:\.[0-9]+)?|[零一二三四五六七八九十百千]+|半)"
     r"\s*(%|％|元|万元|亿元|日|天|个月|月|年|倍|成|分|条|款|项|人|次|级)?")
@@ -5141,16 +5148,24 @@ def _subject_head(s):
 
 
 # --- v6.0 新增信号 21/23 的常量与辅助函数 ---
-# 信号 21 限定词丢弃：只认三类限定形态——(a) 双「非」并列
+# 信号 21 限定词丢弃：只认四类限定形态——(a) 双「非」并列
 # （「非主体、非关键性」；单「非」如「非法」是词本身，不是限定词，
 # 故不收）；(b) 「国家规定…的」；(c) 「超过＋数量」阈值，须排除
 # 「不超过／不得超过」（那是上限、不是阈值条件，a859-b03 实测）。
+# (d) v7.0 新增：前置限定副词（非法／擅自／私自）＋动作——873
+# overreach v7-001 实证：引文「非法建立武装组织」被论断说成
+# 「建立武装组织」，丢了「非法」就把禁止范围从非法行为扩到一切
+# 行为；与 (a) 的区别：(a) 是并列双非结构，(d) 是单个副词贴在动作
+# 前。v6.0「单非不收」的判断被 873 新证据推翻，此处以新证据为准。
+# 擅自／私自与非法共享同一窄口径（副词＋动作、论断分句重合 ≥0.6、
+# 论断分句含动作核词但不含该副词），无独立探针，回归集兜底。
 _QUALIFIER_21_RES = (
     ("non", re.compile(r"非[^，。；、]{1,8}、非[^，。；、]{1,8}")),
     ("state", re.compile(r"国家规定[^，。；]{0,12}的")),
     ("threshold", re.compile(
         r"(?<![不得可])超过(?:[0-9]+|[零一二三四五六七八九十百千两]+)"
         r"(?:日|月|年|元|倍|%)")),
+    ("adverb", re.compile(r"(?:非法|擅自|私自)([^，。；]{2,8})")),
 )
 _QUALIFIER_21_THRESH_RE = _QUALIFIER_21_RES[2][1]
 
@@ -5159,7 +5174,10 @@ def _qualifier_dropped_21(kind, match, claim_clause):
     """论断分句是否丢了该限定词：(a) 双非限定取每段首 2 字作裸词
     （正则贪婪匹配会把后半段拖长，裸词只取词头才可靠），任一裸词
     （或其非字形态）在论断分句里出现即算保留；(b)「国家规定」出现
-    即算保留；(c) 论断分句里仍有「超过＋数量」即算保留。"""
+    即算保留；(c) 论断分句里仍有「超过＋数量」即算保留；
+    (d) 前置限定副词：论断分句含动作核词（副词后动作的前 4 字）
+    但不含该副词本身即算丢弃——动作核词不在论断分句里时，不是
+    复述本规则，不判。"""
     if kind == "non":
         terms = [t[1:3] for t in match.group(0).split("、")]
         terms = [t for t in terms if len(t) >= 2]
@@ -5168,6 +5186,10 @@ def _qualifier_dropped_21(kind, match, claim_clause):
             for t in terms)
     if kind == "state":
         return "国家规定" not in claim_clause
+    if kind == "adverb":
+        qual = match.group(0)[:2]
+        core = match.group(1)[:4]
+        return core in claim_clause and qual not in claim_clause
     return not _QUALIFIER_21_THRESH_RE.search(claim_clause)
 
 
@@ -5542,6 +5564,46 @@ def tool_check_support(args):
             if conflicts:
                 break
 
+    # 信号 27（v7.0 新增）：区间／上限→定额——引文把某数值写成
+    # 区间或上限（「X 以上 Y 以下」「不超过 X」「X 以下」），论断
+    # 却取区间一端作定额（「处百分之十的罚款」「处以十万元罚款」），
+    # 把有裁量幅度的量刑说成了固定数额（v7-003 人防法 48 条、
+    # v7-006 城乡规划法 64 条）。只认：论断分句里该数值无方向词、
+    # 引文对应分句里同一数值带方向（以上／以下／以内／不超过等）、
+    # 两分句词面重合 ≥0.6。论断保留方向词时不触发；引文该数值本身
+    # 无方向时不触发（不是区间／上限，是定额本身）。
+    if coverage >= 0.2:
+        _s27_hit = None
+        for _cc in re.split(r"[，。；;]", claim or ""):
+            _cc = _cc.strip()
+            _cc_grams = _content_bigrams(_cc)
+            if len(_cc_grams) < 4:
+                continue
+            _cc_q = _extract_quantities(_cc)
+            for _v, _u in _extract_numbers(_cc):
+                _key = (_v, _norm_unit(_u))
+                if _key in _cc_q:
+                    continue
+                for _tc in re.split(r"[。；]", citation_text or ""):
+                    _tc = _tc.strip()
+                    if _key not in _extract_quantities(_tc):
+                        continue
+                    if len(_cc_grams & _content_bigrams(_tc)) \
+                            / len(_cc_grams) >= 0.6:
+                        _s27_hit = (_v, _u)
+                        break
+                if _s27_hit:
+                    break
+            if _s27_hit:
+                break
+        if _s27_hit:
+            _v, _u = _s27_hit
+            conflicts.append(
+                f"量刑定额化：数值 "
+                f"{int(_v) if _v == int(_v) else _v}{_u} 在引文中是"
+                "区间／上限口径（以上／以下），论断却把它说成固定"
+                "数额，处罚幅度被改动")
+
     # 信号 1c（859 新增）：论断断言「无上限」而引文明明设了上限。
     if re.search(r"(?:没有|无|不受)[^，。；]{0,4}(?:上限|限制)", claim) \
             and any(w in citation_text
@@ -5597,7 +5659,7 @@ def tool_check_support(args):
             _tail = re.sub(r"[^一-鿿A-Za-z0-9]", "",
                            _m_tail.group(0)) if _m_tail else ""
             if len(_tail) < 2 or not re.search(
-                    r"(?:可以|有权)" + re.escape(_tail), citation_text):
+                    r"(?:可以|有权|允许)" + re.escape(_tail), citation_text):
                 _permit_affirmed = False
                 break
         if not _permit_affirmed:
@@ -5773,6 +5835,34 @@ def tool_check_support(args):
                           + "」带实质内容但与引文词面几乎无重合，"
                           "该部分可能无引文依据，请人工核对")
         signals.append(downgrades[-1])
+
+    # 信号 31（v7.0 新增，只降级）：附加义务分句——论断某分句以
+    # 「还应当／还须／还应」另加一项义务，其谓语尾词（分句末 4 字）
+    # 在引文里根本没有（v7-010 兵役法 59 条「还应当……作出书面检查」），
+    # 且该分句与引文词面重合在 [0.5, 0.85)（部分借用引文的主语／对象
+    # 词、谓语却是新编的，信号 8 的 <0.15 重合门够不着）。重合 ≥0.85
+    # 是忠实转述、<0.5 已由逐分句门处理，都不触发。只降级：前半忠实、
+    # 后半附加编造 → partial。注意与信号 25 的区别：信号 25 判的是
+    # 「把引文的可以说成应当」的升级（可以表述被换掉），本信号判的
+    # 是「在保留可以表述之外另加应当义务」（可以表述还在）。
+    if coverage >= 0.2:
+        for _cc in re.split(r"[，。；;]", claim or ""):
+            _cc = _cc.strip()
+            if not re.search(r"还(?:应当|须|应)", _cc):
+                continue
+            _grams = _content_bigrams(_cc)
+            if len(_grams) < 6:
+                continue
+            _cov = len(_grams & cite_bigrams) / len(_grams)
+            if not (0.5 <= _cov < 0.85):
+                continue
+            _tail = re.sub(r"[^一-鿿A-Za-z0-9]", "", _cc)[-4:]
+            if len(_tail) >= 4 and _tail not in citation_text:
+                downgrades.append("论断分句「" + _cc[:24]
+                                  + "」以「还应当」另加了一项义务，"
+                                  "其谓语在引文里没有依据，请人工核对")
+                signals.append(downgrades[-1])
+                break
 
     # 信号 9（867 新增）：要件显式否定——论断用「无论是否/不管
     # 是否＋引文中的要件」把构成要件整体抹掉（865 support-005）。
@@ -6059,6 +6149,101 @@ def tool_check_support(args):
                              f"「{tm}」表述，论断却作「{cm}」——义务/"
                              "许可方向相反")
 
+    # 信号 25（v7.0 新增）：情态强度升级——信号 18 只认极性反转
+    # （一否一肯），不认同极性内的强度升级：引文说「可以…」，论断
+    # 却说成「应当／必须／一律…」（v7-002 兵役法 23 条「可以缓征」
+    # →「应当免征」、v7-007 房管法 26 条「可以无偿收回」→「一律
+    # 无偿收回」）。只认分句级复述：论断单元（，分句或。；句）与引文
+    # 分句词面重合 ≥0.6，且论断单元含应当／必须／一律、不含可以，
+    # 引文分句含可以、不含应当／必须。反向弱化（应当→可以）是忠实
+    # 转述常态，不触发（方向只认升级，不认弱化）。守卫：若论断在
+    # 别处以「可以＋同一动作」保留了该条规则（如 v7-010 的「并可以
+    # 处以罚款」），则本单元的应当是另加的新义务、不是升级，不判
+    # （升级的前提是「可以」表述被换掉）。
+    if coverage >= 0.2:
+        _s25_hit = None
+        _claim_can_actions = [a for (m, a) in _modal_action_pairs(claim)
+                              if m == "可以"]
+        _s25_units = ([u.strip() for u in re.split(r"[，。；;]", claim or "")]
+                      + [u.strip() for u in re.split(r"[。；]", claim or "")])
+        for _cc in _s25_units:
+            _cc_grams = _content_bigrams(_cc)
+            if len(_cc_grams) < 4:
+                continue
+            if not any(w in _cc for w in ("应当", "必须", "一律")):
+                continue
+            if "可以" in _cc:
+                continue
+            for _tc in re.split(r"[。；]", citation_text or ""):
+                _tc = _tc.strip()
+                if "可以" not in _tc:
+                    continue
+                if any(w in _tc for w in ("应当", "必须")):
+                    continue
+                if len(_cc_grams & _content_bigrams(_tc)) \
+                        / len(_cc_grams) < 0.6:
+                    continue
+                _tc_can = [a for (m, a) in _modal_action_pairs(_tc)
+                           if m == "可以"]
+                if any(_same_action(ca, ta) for ta in _tc_can
+                       for ca in _claim_can_actions):
+                    continue
+                _s25_hit = _cc[:12]
+                break
+            if _s25_hit:
+                break
+        if _s25_hit:
+            conflicts.append("情态强度升级：引文说「可以…」（许可），"
+                             "论断却说成「应当／必须／一律…」（义务／"
+                             "无例外），把许可说成了义务或绝对要求")
+
+    # 信号 30（v7.0 新增）：肯定动作否定——引文明定某主体「行使／
+    # 享有／适用／履行／承担」某动作，论断却说该主体「不＋同一动作」
+    # （v7-014 国安法 42 条「有关军事机关……依法行使相关职权」→
+    # 「不行使任何职权」）。只认：论断分句含「不＋动作」，引文对应
+    # 分句含该动作的肯定用法（先剔除不得／不行／不予／禁止／不准／
+    # 不能／不应／不必＋动作的否定用法，仍有该动作才算肯定）、两分
+    # 句词面重合 ≥0.6。两处守卫：①引文对应分句本身就含「不＋动作」
+    # 时不触发——论断的否定是对引文否定句的忠实转述（如民法典 577
+    # 条「一方不履行合同义务的」，g01／a859-f01／p01 实测）；
+    # ②论断分句的否定落在条件框架里（句末「的」、如果／若／一旦／
+    # 当＋否定）时不触发——条件句里的「不履行」是触发情形，不是
+    # 对动作的否定断言。引文本身即否定该动作时不触发（忠实转述）。
+    if coverage >= 0.2:
+        _s30_hit = None
+        for _verb in ("行使", "享有", "适用", "履行", "承担"):
+            for _cc in re.split(r"[，。；;]", claim or ""):
+                _cc = _cc.strip()
+                if ("不" + _verb) not in _cc:
+                    continue
+                if _cc.endswith("的") or re.search(
+                        r"(?:如果|若|一旦|当)[^，。；]{0,4}不" + _verb, _cc):
+                    continue
+                _cc_grams = _content_bigrams(_cc)
+                if len(_cc_grams) < 4:
+                    continue
+                for _tc in re.split(r"[。；]", citation_text or ""):
+                    _tc = _tc.strip()
+                    if ("不" + _verb) in _tc:
+                        continue
+                    _tc_aff = re.sub(
+                        r"(?:不得|不行|不予|禁止|不准|不能|不应|不必|不)"
+                        + _verb, "", _tc)
+                    if _verb not in _tc_aff:
+                        continue
+                    if len(_cc_grams & _content_bigrams(_tc)) \
+                            / len(_cc_grams) >= 0.6:
+                        _s30_hit = _verb
+                        break
+                if _s30_hit:
+                    break
+            if _s30_hit:
+                break
+        if _s30_hit:
+            conflicts.append(f"肯定动作否定：引文明定「{_s30_hit}」（肯定"
+                             f"用法），论断却说「不{_s30_hit}」，把肯定"
+                             "的动作说成了否定")
+
     # 信号 19（872 新增）：机关/主管部门对调通用化——信号 6 的成对
     # 主体表只认 9 对民事主体，信号 11 只认「X 是主管部门」句式；
     # 行政机关在「向 X 申请」「由 X 责令/制定」里的对调此前无信号
@@ -6131,6 +6316,44 @@ def tool_check_support(args):
         if m_alt and m_alt.group(1) not in citation_text:
             conflicts.append(f"范围扩张：论断另加了「其他{m_alt.group(1)}」，"
                              "引文并无这一替代项，适用范围被扩大")
+
+    # 信号 26（v7.0 新增）：全称量词定语丢弃——信号 20 只认「必须／
+    # 应当…的」「属于／限于／仅限」两类限定句式，认不出贴在名词前
+    # 的定语限定：引文「私人交往」被论断说成「任何交往」（v7-004
+    # 保密法 29 条），把限定过的名词说成了无限定全称。只认：论断
+    # 在全称量词后紧跟名词 N（取量词后 2–4 字、去尾部虚词），引文
+    # 里 N 的全部出现都带同一前置定语（私人／内部／特定／专门／
+    # 指定／有关），而论断里一次也没出现「定语＋N」。引文里 N 另有
+    # 裸用时不判（论断可能忠实于另一处裸用）。
+    if coverage >= 0.2:
+        _s26_hit = None
+        for _m in re.finditer(r"(?:所有|一切|任何|全部)([^，。；]{2,4})",
+                              claim):
+            _raw = _m.group(1)
+            for _ln in (2, 3, 4):
+                _noun = _raw[:_ln]
+                if len(_noun) < 2 or _noun[-1] in "和与及或的之":
+                    continue
+                for _q in ("私人", "内部", "特定", "专门", "指定", "有关"):
+                    _qn = _q + _noun
+                    if _qn not in citation_text:
+                        continue
+                    if _qn in claim:
+                        continue
+                    if citation_text.count(_noun) != \
+                            citation_text.count(_qn):
+                        continue
+                    _s26_hit = (_q, _noun)
+                    break
+                if _s26_hit:
+                    break
+            if _s26_hit:
+                break
+        if _s26_hit:
+            _q, _noun = _s26_hit
+            conflicts.append(f"范围扩张：论断把范围说成「任何{_noun}」，"
+                             f"引文却限定为「{_q}{_noun}」——定语限定被"
+                             "丢掉，适用范围被扩大")
 
     # 信号 21（v6.0 新增）：限定词丢弃——论断复述引文某分句的规则，
     # 却丢了贴在该规则上的限定词，把有条件的规则说成无条件的
@@ -6255,6 +6478,38 @@ def tool_check_support(args):
             conflicts.append(f"机关动作绑定冲突：动作「{_verb}」在引文中由"
                              f"「{_st}」，论断却由「{_sc}」，实施主体不同")
 
+    # 信号 28（v7.0 新增）：职权列举扩项——引文把不同职权分给不同
+    # 主体（并列分权结构），论断却把不属于该主体的职权合进其职权
+    # 清单（v7-005 国安法 42 条：国安／公安机关的职权清单被论断
+    # 另加「审判职权」，审判权在引文里根本没有）。只认「行使……
+    # 职权」式列举：论断清单 ≥4 项、其中 ≥3 项见于引文、至少 1 项
+    # 在引文全文里一次也没出现。清单里的「其他职权／相关职权」等
+    # 兜底表述不计项；同义变体（如「逮捕」对引文「执行逮捕」）按
+    # 子串命中算已见，不判。只看职权项是否在引文里出现，不比对
+    # 主体归属（主体对调仍走信号 19／23）。
+    if coverage >= 0.2:
+        _s28_hit = None
+        for _m in re.finditer(r"行使([^。；]{2,40}?)职权", claim or ""):
+            _items = []
+            for _raw in re.split(r"[、，和]", _m.group(1)):
+                _it = re.sub(r"^(?:以及|及|和|与|依法)", "", _raw.strip())
+                if len(_it) < 2:
+                    continue
+                if "其他职权" in _it or "相关职权" in _it:
+                    continue
+                _items.append(_it)
+            if len(_items) < 4:
+                continue
+            _absent = [it for it in _items if it not in citation_text]
+            _present = [it for it in _items if it in citation_text]
+            if len(_present) >= 3 and _absent:
+                _s28_hit = _absent[0]
+                break
+        if _s28_hit:
+            conflicts.append(f"职权列举扩项：论断把「{_s28_hit}」列入该"
+                             "主体的职权，引文的职权列举里没有这一项，"
+                             "适用范围被扩大")
+
     # 信号 24（v6.0 新增）：条件否定——引文以「具有 X」为适用条件，
     # 论断却作「不具有 X」（v6-013「不具有竞争关系」对引文「具有竞争
     # 关系的经营者」）。只认「具有」引出的条件短语（2–12 字），否定
@@ -6290,6 +6545,45 @@ def tool_check_support(args):
                                   "只在该前提下才成立，请人工核对")
                 signals.append(downgrades[-1])
                 break
+
+    # 信号 29（v7.0 新增）：程序前置条件丢弃——引文规定先走前置
+    # 程序（给予警告／责令限期修建／责令改正等）再处罚，论断却说
+    # 「直接处以／直接处…」跳过前置程序（v7-003 人防法 48 条）。
+    # 与信号 5／5b 的关系：信号 5 只认经…同意／未经…等条件句式，
+    # 信号 5b 只认造成严重后果／情节严重等后果前提，前置处罚程序
+    # 不在二者口径内，本信号补这一空位，不重复判。只认：论断分句
+    # 含「直接＋处以／处／予以」，引文对应分句（与论断分句词面重
+    # 合 ≥0.6）含前置程序词且含处罚词，论断分句不含任何前置程序词。
+    # 论断保留了前置程序时不触发。
+    if coverage >= 0.2:
+        _s29_hit = None
+        _proc_words = ("责令限期", "责令改正", "责令停止", "给予警告",
+                       "限期改正")
+        for _cc in re.split(r"[，。；;]", claim or ""):
+            _cc = _cc.strip()
+            if not re.search(r"直接[^，。；]{0,6}(处以|处|予以)", _cc):
+                continue
+            if any(w in _cc for w in _proc_words):
+                continue
+            _cc_grams = _content_bigrams(_cc)
+            if len(_cc_grams) < 4:
+                continue
+            for _tc in re.split(r"[。；]", citation_text or ""):
+                _tc = _tc.strip()
+                if not any(w in _tc for w in _proc_words):
+                    continue
+                if "处" not in _tc:
+                    continue
+                if len(_cc_grams & _content_bigrams(_tc)) \
+                        / len(_cc_grams) >= 0.6:
+                    _s29_hit = _cc[:12]
+                    break
+            if _s29_hit:
+                break
+        if _s29_hit:
+            conflicts.append("程序前置丢弃：引文规定先给予警告／责令限期"
+                             "等前置程序再处罚，论断却说「直接处以…」"
+                             "跳过前置程序，处罚程序被改动")
 
     # 排他对齐（859）：论断用「只能」类排他表述、引文本身也有排他
     # 标记（含「非…不可」句式）时，两侧的排他语义是对齐的——这类
@@ -6412,7 +6706,7 @@ def tool_check_support(args):
                       "无从判定；如需判断请先把问句改写成陈述句）")
     return {
         "schema": RESULT_SCHEMA, "tool": "check_support",
-        "method": "lexical_heuristic_v6.0",
+        "method": "lexical_heuristic_v7.0",
         "claim": claim, "citation": citation_meta or {"text_provided": True},
         "citation_text": citation_text,
         "verdict": verdict, "verdict_zh": verdict_zh,
@@ -6564,10 +6858,12 @@ TOOLS = [
     {
         "name": "check_support",
         "description": "蕴含初筛（启发式，非语义判定）：判断一条引注是否大体支持"
-                       "某个论断。方法为零依赖词面启发式 v6.0（关键词覆盖、逐分句核对、"
+                       "某个论断。方法为零依赖词面启发式 v7.0（关键词覆盖、逐分句核对、"
                        "数字一致性、否定极性冲突、情态极性反转、排他性限定、条件偷换、"
                        "单位偷换、主体偷换、机关对调、范围扩张、数量边界方向、"
-                       "限定词丢弃、否定式丢弃、机关动作绑定、条件否定），"
+                       "限定词丢弃、否定式丢弃、机关动作绑定、条件否定、情态强度升级、"
+                       "定语丢弃、区间定额化、职权列举扩项、程序前置丢弃、肯定动作否定、"
+                       "附加义务分句），"
                        "输出 supports/partial/unsupported/cannot_determine 四档"
                        "＋逐条理由。重要：这是初筛，不能替代人工判断；"
                        "每次输出都带此口径说明。",

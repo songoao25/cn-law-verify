@@ -102,5 +102,54 @@ class TestA10SynonymTable(unittest.TestCase):
         self.assertTrue(any("机关对调" in r for r in rs), f"未报机关对调：{rs}")
 
 
+class TestA10Expansion20261212(unittest.TestCase):
+    """A10 扩表复测（2026-12-12，第 18 轮，预注册跑前冻结）。
+
+    12-04 暂不收的两组上下位关系本轮定案：
+    - 医院⊂医疗机构：方向性收录。论断用下位（医院）、引文用上位
+      （医疗机构）是忠实实例化，不报机关对调；反向（论断上位、
+      引文下位）是范围扩张，仍须报机关对调。不许对称入同义词组。
+    - 校园／学校：不收。校园是场所、学校是主体，「校园周边≈学校
+      周边」（c2-11）靠词面覆盖已判 supports；入主体表会把
+      「由校园承担」这类范畴错误也放行。两向均仍须报机关对调。
+    附带残留 quirk（12-11 v7 轮登记）：「一律」被 _extract_numbers
+    抽成数字 1。「一律／一概」是全称副词、永不表数量，抽数字前
+    掩码；真数量（一万元／一年）不受影响。
+    """
+
+    def test_hospital_hyponym_claim_no_conflict(self):
+        for claim, cite in [
+            ("由医院承担赔偿责任。", "由医疗机构承担赔偿责任。"),
+            ("由医院的实验室负责严格管理。",
+             "由医疗机构的实验室负责严格管理。"),
+        ]:
+            with self.subTest(claim=claim):
+                rs = _reasons({"claim": claim, "citation_text": cite})
+                self.assertFalse(any("机关对调" in r for r in rs),
+                                 f"仍报机关对调：{rs}")
+
+    def test_medical_hypernym_claim_still_conflicts(self):
+        rs = _reasons({"claim": "由医疗机构承担赔偿责任。",
+                       "citation_text": "由医院承担赔偿责任。"})
+        self.assertTrue(any("机关对调" in r for r in rs),
+                        f"上位扩张未报机关对调：{rs}")
+
+    def test_campus_not_subject_synonym(self):
+        for claim, cite in [
+            ("由校园承担侵权责任。", "由学校承担侵权责任。"),
+            ("由学校承担侵权责任。", "由校园承担侵权责任。"),
+        ]:
+            with self.subTest(claim=claim):
+                rs = _reasons({"claim": claim, "citation_text": cite})
+                self.assertTrue(any("机关对调" in r for r in rs),
+                                f"校园/学校不应入表：{rs}")
+
+    def test_yilu_yigai_not_numbers(self):
+        self.assertEqual(srv._extract_numbers("一律限期拆除"), [])
+        self.assertEqual(srv._extract_numbers("一概不予受理"), [])
+        self.assertIn((1.0, "万元"), srv._extract_numbers("处一万元罚款"))
+        self.assertIn((1.0, "年"), srv._extract_numbers("处一年有期徒刑"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -55,7 +55,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 SERVER_NAME = "cn-law-verify"
-SERVER_VERSION = "0.5.16"
+SERVER_VERSION = "0.5.17"
 RESULT_SCHEMA = "cn-law-verify/result@1"
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -4639,6 +4639,10 @@ def _clean_for_numbers(text):
     cleaned = re.sub(r"([0-9]+|[零一二三四五六七八九十百千两]+)个工作日",
                      r"\1日", cleaned)
     cleaned = re.sub(r"(?<![0-9第一十百千两])一次", "某次", cleaned)
+    # 「一律／一概」是全称副词、永不表数量，旧实现把「一」抽成
+    # 裸数字 1 撞出假注记（12-11 v7 轮 v7-006 基线实测）。抽数字
+    # 前掩码；只动数字清洗文本，全称信号仍看原文，不受影响。
+    cleaned = cleaned.replace("一律", "某").replace("一概", "某")
     # 「百分之七十」旧正则只抽到裸值 70（无单位），与引文的
     # 「百分之二十」对不上时只能按附加数字降级——859 对抗集 u05
     # 实测应为硬冲突。先改写成「70%」让单位参与比对。
@@ -5073,8 +5077,8 @@ def _same_action(a, b):
 # 机动车驾驶人；c2-06 房主≈业主；c2-08 保险机构≈保险公司；c2-09/13
 # 校方≈学校；c2-10 汽车≈机动车；c2-12 物业公司≈物业服务企业；
 # c2-14 责任人≈侵权人；c2-15 雇主≈接受劳务一方；c2-16 商家≈食品经营者；
-# c2-02 老师≈教职员工）。只收「同一主体不同称谓」，不收上下位
-# （医院／医疗机构、校园／学校暂不收，待未来主体信号复测时再议）；
+# c2-02 老师≈教职员工）。同义词组只收「同一主体不同称谓」；
+# 上下位关系走 _SUBJECT_HYPONYMS 方向性判定（见下），不入同义词组；
 # 表外主体对调仍判冲突（A2 探针 16 道的偷换主体全部不在同组内，
 # 见 tests/test_check_support_a10.py）。
 _SUBJECT_SYNONYMS = (
@@ -5090,6 +5094,17 @@ _SUBJECT_SYNONYMS = (
     frozenset({"保险机构", "保险公司"}),
     frozenset({"老师", "教师", "教职员工", "学校、幼儿园的教职员工"}),
     frozenset({"汽车", "机动车"}),
+)
+
+# 主体上下位表（A10 扩表，2026-12-12）：12-04 暂不收的两组本轮定案。
+# 医院⊂医疗机构方向性收录——论断用下位、引文用上位是忠实实例化
+# （引文「医疗机构应当…」支持论断「医院应当…」，c2-05 同型），
+# 反向是范围扩张、仍判冲突，故不入对称同义词组。校园／学校不收：
+# 校园是场所、学校是主体，「校园周边≈学校周边」（c2-11）靠词面
+# 覆盖已判 supports，入主体表会把「由校园承担」也放行。
+# 每项为 (下位, 上位)；_same_subject 的参数序恒为 (论断主体, 引文主体)。
+_SUBJECT_HYPONYMS = (
+    ("医院", "医疗机构"),
 )
 
 
@@ -5114,6 +5129,13 @@ def _same_subject(a, b):
         return False
     if a == b or a in b or b in a:
         return True
+    # 上下位方向性判定（A10 扩表）：a 为论断主体、b 为引文主体；
+    # 论断下位＋引文上位（后缀须一致，如「医院的实验室」对
+    # 「医疗机构的实验室」）视为同一主体，反向不算。
+    for hypo, hyper in _SUBJECT_HYPONYMS:
+        if a.startswith(hypo) and b.startswith(hyper) \
+                and a[len(hypo):] == b[len(hyper):]:
+            return True
 
     def _covering_groups(s):
         groups = None

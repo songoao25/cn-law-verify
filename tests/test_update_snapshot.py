@@ -149,5 +149,58 @@ class TestUpdateSummaryLogsFailedTitles(unittest.TestCase):
             conn.close()
 
 
+class TestOffsetChecks20261214(unittest.TestCase):
+    """预注册（2026-12-14，跑基线前写定）：--limit-checks 恒取标题序
+    前 N 部，A3 巡检多轮只查同一批前 50 部、其余 840 部从未轮转。
+    目标：新增 --offset-checks，--offset-checks 50 --limit-checks 50
+    只比对标题序第 51-100 部；摘要落盘 check_offset/check_limit；
+    不带 offset 时行为不变（前 N 部）。"""
+
+    def _run(self, extra_argv):
+        with tempfile.TemporaryDirectory() as td:
+            db = os.path.join(td, "snap.db")
+            conn = bs.init_db(db)
+            for i in range(1, 6):
+                conn.execute(
+                    "INSERT INTO laws VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (f"bbbs-{i}", f"测试{i}法", "", "", "2020-01-01",
+                     "2020-01-01", 3, "https://example.invalid/x", "[]",
+                     1, "2026-12-14T00:00:00+00:00"))
+            conn.commit()
+            conn.close()
+            log = os.path.join(td, "update_log.jsonl")
+            argv = ["update_snapshot.py", "--db", db, "--max-new", "0",
+                    "--delay", "0", "--log", log] + extra_argv
+            seen = []
+
+            def fake_fetch(bbbs):
+                seen.append(bbbs)
+                return {"sxx": "3", "gbrq": "2020-01-01",
+                        "sxrq": "2020-01-01"}
+
+            with mock.patch.object(sys, "argv", argv):
+                with mock.patch.object(
+                        sys.modules["cn_law_verify_server"],
+                        "fetch_law_details", side_effect=fake_fetch):
+                    self.assertEqual(ups.main(), 0)
+            summary = json.loads(
+                Path(log).read_text(encoding="utf-8").strip()
+                .splitlines()[-1])
+            return seen, summary
+
+    def test_offset_slice(self):
+        seen, summary = self._run(
+            ["--offset-checks", "2", "--limit-checks", "2"])
+        self.assertEqual(seen, ["bbbs-3", "bbbs-4"])
+        self.assertEqual(summary["check_offset"], 2)
+        self.assertEqual(summary["check_limit"], 2)
+        self.assertEqual(summary["checked"], 2)
+
+    def test_default_no_offset_unchanged(self):
+        seen, summary = self._run(["--limit-checks", "2"])
+        self.assertEqual(seen, ["bbbs-1", "bbbs-2"])
+        self.assertEqual(summary["check_offset"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,8 @@
     python3 tools/update_snapshot.py                 # 全量比对＋并入新法
     python3 tools/update_snapshot.py --max-new 0     # 只比对、不并入
     python3 tools/update_snapshot.py --limit-checks 50   # 只比对前 50 部（巡检）
+    python3 tools/update_snapshot.py --max-new 0 --offset-checks 50 \
+        --limit-checks 50   # 巡检下一片（标题序第 51-100 部，2026-12-14）
 """
 
 import argparse
@@ -47,7 +49,9 @@ def main() -> int:
     ap.add_argument("--max-new", type=int, default=20,
                     help="本轮最多并入的新法部数（默认 20，0=不并入）")
     ap.add_argument("--limit-checks", type=int, default=0,
-                    help="只比对前 N 部（0=全部）")
+                    help="只比对 N 部（0=全部）")
+    ap.add_argument("--offset-checks", type=int, default=0,
+                    help="比对起点偏移（标题序跳过前 N 部，巡检轮转用）")
     ap.add_argument("--delay", type=float, default=2.0)
     ap.add_argument("--log", default=DEFAULT_LOG)
     args = ap.parse_args()
@@ -56,9 +60,12 @@ def main() -> int:
     rows = conn.execute(
         "SELECT bbbs, title, status_code, promulgated, effective_from "
         "FROM laws ORDER BY title").fetchall()
+    if args.offset_checks:
+        rows = rows[args.offset_checks:]
     if args.limit_checks:
         rows = rows[:args.limit_checks]
-    print(f"增量更新：库内共比对 {len(rows)} 部；新法并入上限 "
+    print(f"增量更新：库内共比对 {len(rows)} 部（偏移 "
+          f"{args.offset_checks}）；新法并入上限 "
           f"{args.max_new} 部", flush=True)
 
     checked = changed = rebuilt = check_failed = 0
@@ -119,6 +126,8 @@ def main() -> int:
     total_arts = conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0]
     summary = {
         "ran_at": datetime.now(timezone.utc).isoformat(),
+        "check_offset": args.offset_checks,
+        "check_limit": args.limit_checks,
         "checked": checked, "check_failed": check_failed,
         "changed": changed, "rebuilt": rebuilt,
         "new_added": added, "new_failed": add_failed,

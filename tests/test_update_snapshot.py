@@ -204,3 +204,92 @@ class TestOffsetChecks20261214(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSupersededVersion20261216(unittest.TestCase):
+    """预注册（2026-12-16，跑基线前写定）：A3 切片 offset=150 实测
+    《审计法实施条例》2010 版效力 3->2（已修改），官方源已有 2026 版
+    （有效、2026-12-01 施行），但 update_snapshot 只重建旧 bbbs、
+    快照继续供旧版条文。目标：效力变 1/2 且 lsyg 有同名现行版
+    （sxx=3）时，建新版、删旧版，摘要记 superseded_by；无现行版
+    或新版建库失败时保持旧版重建行为，不丢库。"""
+
+    def _run(self, new_build_ok=True, has_new=True):
+        with tempfile.TemporaryDirectory() as td:
+            db = os.path.join(td, "snap.db")
+            conn = bs.init_db(db)
+            conn.execute(
+                "INSERT INTO laws VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                ("bbbs-old", "测试条例", "", "", "2010-02-11", "",
+                 3, "https://example.invalid/old", "[]", 1,
+                 "2026-11-23T00:00:00+00:00"))
+            conn.execute(
+                "INSERT INTO articles VALUES (?,?,?,?,?)",
+                ("bbbs-old", 1, 0, "第一条", "旧版条文"))
+            conn.commit()
+            conn.close()
+            log = os.path.join(td, "update_log.jsonl")
+            argv = ["update_snapshot.py", "--db", db, "--max-new", "0",
+                    "--delay", "0", "--log", log]
+            lsyg = [{"bbbs": "bbbs-old", "title": "测试条例",
+                     "gbrq": "2010-02-11", "highLight": True}]
+            if has_new:
+                lsyg.insert(0, {"bbbs": "bbbs-new", "title": "测试条例",
+                                "gbrq": "2026-09-19",
+                                "highLight": False})
+
+            def fake_fetch(bbbs):
+                if bbbs == "bbbs-new":
+                    return {"sxx": 3, "gbrq": "2026-09-19",
+                            "sxrq": "2026-12-01", "title": "测试条例"}
+                return {"sxx": 2, "gbrq": "2010-02-11", "sxrq": None,
+                        "title": "测试条例", "lsyg": lsyg}
+
+            def fake_build(conn, bbbs, title, delay):
+                if bbbs == "bbbs-new" and not new_build_ok:
+                    return {"title": title, "ok": False,
+                            "error": "SourceError: 断连"}
+                conn.execute(
+                    "INSERT OR REPLACE INTO laws VALUES "
+                    "(?,?,?,?,?,?,?,?,?,?,?)",
+                    (bbbs, title, "", "", "2026-09-19", "2026-12-01",
+                     3, "https://example.invalid/x", "[]", 1,
+                     "2026-12-16T00:00:00+00:00"))
+                conn.commit()
+                return {"title": title, "ok": True, "id": bbbs}
+
+            with mock.patch.object(sys, "argv", argv):
+                with mock.patch.object(bs, "build_one_by_id",
+                                       side_effect=fake_build):
+                    with mock.patch.object(
+                            sys.modules["cn_law_verify_server"],
+                            "fetch_law_details", side_effect=fake_fetch):
+                        self.assertEqual(ups.main(), 0)
+            summary = json.loads(
+                Path(log).read_text(encoding="utf-8").strip()
+                .splitlines()[-1])
+            conn = sqlite3.connect(db)
+            ids = [r[0] for r in conn.execute(
+                "SELECT bbbs FROM laws ORDER BY bbbs")]
+            arts = [r[0] for r in conn.execute(
+                "SELECT bbbs FROM articles ORDER BY bbbs")]
+            conn.close()
+            return summary, ids, arts
+
+    def test_superseded_replaced_by_current_version(self):
+        summary, ids, arts = self._run()
+        self.assertEqual(ids, ["bbbs-new"])
+        self.assertEqual(arts, [])
+        self.assertEqual(summary["changes"][0]["superseded_by"],
+                         "bbbs-new")
+        self.assertTrue(summary["changes"][0]["rebuilt"])
+
+    def test_no_current_version_keeps_old(self):
+        summary, ids, _arts = self._run(has_new=False)
+        self.assertEqual(ids, ["bbbs-old"])
+        self.assertNotIn("superseded_by", summary["changes"][0])
+
+    def test_new_build_failure_keeps_old(self):
+        summary, ids, _arts = self._run(new_build_ok=False)
+        self.assertEqual(ids, ["bbbs-old"])
+        self.assertNotIn("superseded_by", summary["changes"][0])

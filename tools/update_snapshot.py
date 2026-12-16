@@ -41,6 +41,35 @@ DEFAULT_IDS = os.path.join(ROOT, "data", "enumeration.jsonl")
 DEFAULT_LOG = os.path.join(ROOT, "data", "update_log.jsonl")
 
 
+def find_superseding_version(details, bbbs, title):
+    """旧版效力变已修改/已废止时，从详情 lsyg 沿革里找同名现行版。
+
+    2026-12-16 A3 切片实测：《审计法实施条例》2010 版变已修改、
+    2026 版已施行，只重建旧 bbbs 会让快照继续供旧版条文。候选须
+    同名、非本版，且详情 sxx=3（有效）；多候选取公布日最新者。
+    任一候选详情取不到就跳过该候选（不把取不到当证据）。
+    返回新版 bbbs 或 None。
+    """
+    best = None
+    for item in details.get("lsyg") or []:
+        cand = item.get("bbbs") or ""
+        if not cand or cand == bbbs:
+            continue
+        if srv.clean_title(item.get("title") or "") != title:
+            continue
+        try:
+            cand_details = srv.fetch_law_details(cand)
+        except Exception:
+            continue
+        _zh, _en, cand_code = srv.map_status(cand_details.get("sxx"))
+        if cand_code != 3:
+            continue
+        cand_gbrq = cand_details.get("gbrq") or item.get("gbrq") or ""
+        if best is None or cand_gbrq > best[1]:
+            best = (cand, cand_gbrq)
+    return best[0] if best else None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="cn-law-verify 快照增量更新器")
     ap.add_argument("--db", default=DEFAULT_DB)
@@ -84,10 +113,28 @@ def main() -> int:
         new_sxrq = details.get("sxrq") or ""
         if (new_code, new_gbrq, new_sxrq) != (code, gbrq or "", sxrq or ""):
             changed += 1
-            entry = bs.build_one_by_id(conn, bbbs, title, args.delay)
+            # 已修改/已废止且有同名现行版：建新版成功后才删旧版，
+            # 快照恒供现行版；无现行版或新版建库失败则回退旧版重建。
+            superseded_by = None
+            entry = None
+            if new_code in (1, 2):
+                cand = find_superseding_version(details, bbbs, title)
+                if cand:
+                    cand_entry = bs.build_one_by_id(
+                        conn, cand, title, args.delay)
+                    if cand_entry["ok"]:
+                        conn.execute(
+                            "DELETE FROM articles WHERE bbbs=?", (bbbs,))
+                        conn.execute(
+                            "DELETE FROM laws WHERE bbbs=?", (bbbs,))
+                        conn.commit()
+                        superseded_by = cand
+                        entry = cand_entry
+            if entry is None:
+                entry = bs.build_one_by_id(conn, bbbs, title, args.delay)
             if entry["ok"]:
                 rebuilt += 1
-            changes.append({
+            change = {
                 "bbbs": bbbs, "title": title,
                 "from": {"status_code": code, "promulgated": gbrq,
                          "effective_from": sxrq},
@@ -95,9 +142,14 @@ def main() -> int:
                        "effective_from": new_sxrq},
                 "rebuilt": entry["ok"],
                 "error": entry.get("error"),
-            })
+            }
+            if superseded_by:
+                change["superseded_by"] = superseded_by
+            changes.append(change)
             print(f"  变化：《{title}》效力/日期有变 → 重建 "
-                  f"{'成功' if entry['ok'] else '失败'}", flush=True)
+                  f"{'成功' if entry['ok'] else '失败'}"
+                  + (f"（已换现行版 {superseded_by}）"
+                     if superseded_by else ""), flush=True)
         if args.delay:
             time.sleep(args.delay)
 

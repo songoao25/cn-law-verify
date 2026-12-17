@@ -70,6 +70,68 @@ def find_superseding_version(details, bbbs, title):
     return best[0] if best else None
 
 
+def renamed_successor_title(title):
+    """改名继任候选名：只去掉「暂行／试行」（2026-12-17 A18）。
+
+    《事业单位登记管理暂行条例》废止后继任法去「暂行」，
+    lsyg 为空、同名换版够不着。无此词返回 None，不猜其他改名。
+    """
+    for word in ("暂行", "试行"):
+        if word in title:
+            cand = title.replace(word, "", 1)
+            return cand if cand and cand != title else None
+    return None
+
+
+def find_renamed_successor(title):
+    """精确检索改名继任法：标题全等且详情 sxx=3 才认，取公布日最新。
+
+    返回 (bbbs, 候选名) 或 None；检索／详情失败一律跳过，
+    不把取不到当证据。
+    """
+    cand_title = renamed_successor_title(title)
+    if not cand_title:
+        return None
+    try:
+        _total, rows = srv.flk_search_rows(
+            cand_title, search_type=1, search_range=1, page_size=20)
+    except Exception:
+        return None
+    best = None
+    for row in rows or []:
+        if srv.clean_title(row.get("title") or "") != cand_title:
+            continue
+        cand = row.get("bbbs") or ""
+        if not cand:
+            continue
+        try:
+            details = srv.fetch_law_details(cand)
+        except Exception:
+            continue
+        _zh, _en, code = srv.map_status(details.get("sxx"))
+        if code != 3:
+            continue
+        gbrq = details.get("gbrq") or row.get("gbrq") or ""
+        if best is None or gbrq > best[1]:
+            best = (cand, gbrq)
+    return (best[0], cand_title) if best else None
+
+
+def append_enumeration(ids_path, bbbs, title):
+    """枚举清单无此 bbbs 时追加一行（改名继任法并入后登记）。"""
+    if not os.path.exists(ids_path):
+        return False
+    with open(ids_path, encoding="utf-8") as fh:
+        for line in fh:
+            if line.strip() and json.loads(line).get("bbbs") == bbbs:
+                return False
+    with open(ids_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(
+            {"bbbs": bbbs, "title": title, "status_code": 3},
+            ensure_ascii=False) + "\n")
+    return True
+
+
 def sync_enumeration(ids_path, old_bbbs, new_bbbs):
     """换版成功后把枚举清单该条 bbbs 同步为现行版（2026-12-17）。
 
@@ -144,6 +206,7 @@ def main() -> int:
             # 已修改/已废止且有同名现行版：建新版成功后才删旧版，
             # 快照恒供现行版；无现行版或新版建库失败则回退旧版重建。
             superseded_by = None
+            renamed_successor = None
             entry = None
             if new_code in (1, 2):
                 cand = find_superseding_version(details, bbbs, title)
@@ -159,6 +222,26 @@ def main() -> int:
                         superseded_by = cand
                         entry = cand_entry
                         sync_enumeration(args.ids, bbbs, cand)
+            if entry is None and new_code in (1, 2):
+                # 改名继任（A18）：去暂行/试行的现行法并入，
+                # 旧版保留并在下方重建标废止，不删。
+                found = find_renamed_successor(title)
+                if found:
+                    succ_bbbs, succ_title = found
+                    exists = conn.execute(
+                        "SELECT 1 FROM laws WHERE bbbs=?",
+                        (succ_bbbs,)).fetchone()
+                    if exists:
+                        renamed_successor = {
+                            "bbbs": succ_bbbs, "title": succ_title}
+                    else:
+                        succ_entry = bs.build_one_by_id(
+                            conn, succ_bbbs, succ_title, args.delay)
+                        if succ_entry["ok"]:
+                            renamed_successor = {
+                                "bbbs": succ_bbbs, "title": succ_title}
+                            append_enumeration(
+                                args.ids, succ_bbbs, succ_title)
             if entry is None:
                 entry = bs.build_one_by_id(conn, bbbs, title, args.delay)
             if entry["ok"]:
@@ -174,6 +257,8 @@ def main() -> int:
             }
             if superseded_by:
                 change["superseded_by"] = superseded_by
+            if renamed_successor:
+                change["renamed_successor"] = renamed_successor
             changes.append(change)
             print(f"  变化：《{title}》效力/日期有变 → 重建 "
                   f"{'成功' if entry['ok'] else '失败'}"

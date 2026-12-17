@@ -333,3 +333,106 @@ class TestEnumerationSync20261217(unittest.TestCase):
             self.assertEqual(Path(ids).read_text(encoding="utf-8"), before)
             self.assertFalse(ups.sync_enumeration(
                 os.path.join(td, "nope.jsonl"), "a", "b"))
+
+
+class TestRenamedSuccessor20261217(unittest.TestCase):
+    """预注册（2026-12-17 第29轮，跑基线前写定）：A3 切片 offset=450
+    《事业单位登记管理暂行条例》效力 3→1，lsyg 为空、同名换版无候选，
+    但继任法《事业单位登记管理条例》（去「暂行」）2026-12-01 已施行
+    且不在快照。目标：①候选名只去暂行/试行、无此词返回 None；
+    ②精确检索只认标题全等且详情 sxx=3 者；③主循环并入继任法、
+    旧版保留并标已废止，摘要记 renamed_successor。"""
+
+    def test_candidate_title_strips_provisional(self):
+        self.assertEqual(
+            ups.renamed_successor_title("事业单位登记管理暂行条例"),
+            "事业单位登记管理条例")
+        self.assertEqual(
+            ups.renamed_successor_title("某试行办法"), "某办法")
+        self.assertIsNone(ups.renamed_successor_title("民法典"))
+
+    def test_find_requires_exact_title_and_effective(self):
+        rows = [
+            {"bbbs": "x1", "title": "事业单位登记管理条例实施细则"},
+            {"bbbs": "x2", "title": "事业单位登记管理条例"},
+            {"bbbs": "x3", "title": "事业单位登记管理条例"},
+        ]
+        details = {
+            "x2": {"sxx": 1, "gbrq": "2004-06-27"},
+            "x3": {"sxx": 3, "gbrq": "2026-10-17"},
+        }
+        srv = sys.modules["cn_law_verify_server"]
+        with mock.patch.object(srv, "flk_search_rows",
+                               return_value=(3, rows)):
+            with mock.patch.object(
+                    srv, "fetch_law_details",
+                    side_effect=lambda b: details[b]):
+                self.assertEqual(
+                    ups.find_renamed_successor("事业单位登记管理暂行条例"),
+                    ("x3", "事业单位登记管理条例"))
+
+    def test_main_adds_successor_keeps_repealed_old(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = os.path.join(td, "snap.db")
+            conn = bs.init_db(db)
+            conn.execute(
+                "INSERT INTO laws VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                ("bbbs-old", "测试暂行条例", "", "", "2004-06-27", "",
+                 3, "https://example.invalid/old", "[]", 1,
+                 "2026-11-23T00:00:00+00:00"))
+            conn.commit(); conn.close()
+            log = os.path.join(td, "update_log.jsonl")
+            ids_path = os.path.join(td, "enumeration.jsonl")
+            Path(ids_path).write_text(json.dumps(
+                {"bbbs": "bbbs-old", "title": "测试暂行条例",
+                 "status_code": 3}, ensure_ascii=False) + "\n",
+                encoding="utf-8")
+            argv = ["update_snapshot.py", "--db", db, "--ids", ids_path,
+                    "--max-new", "0", "--delay", "0", "--log", log]
+
+            def fake_fetch(bbbs):
+                if bbbs == "bbbs-new":
+                    return {"sxx": 3, "gbrq": "2026-10-17",
+                            "sxrq": "2026-12-01", "title": "测试条例"}
+                return {"sxx": 1, "gbrq": "2004-06-27", "sxrq": None,
+                        "title": "测试暂行条例", "lsyg": None}
+
+            def fake_build(conn, bbbs, title, delay):
+                code = 3 if bbbs == "bbbs-new" else 1
+                conn.execute(
+                    "INSERT OR REPLACE INTO laws VALUES "
+                    "(?,?,?,?,?,?,?,?,?,?,?)",
+                    (bbbs, title, "", "", "2026-10-17", "", code,
+                     "https://example.invalid/x", "[]", 1,
+                     "2026-12-17T00:00:00+00:00"))
+                conn.commit()
+                return {"title": title, "ok": True, "id": bbbs}
+
+            srv = sys.modules["cn_law_verify_server"]
+            with mock.patch.object(sys, "argv", argv):
+                with mock.patch.object(bs, "build_one_by_id",
+                                       side_effect=fake_build):
+                    with mock.patch.object(
+                            srv, "fetch_law_details",
+                            side_effect=fake_fetch):
+                        with mock.patch.object(
+                                srv, "flk_search_rows",
+                                return_value=(1, [{
+                                    "bbbs": "bbbs-new",
+                                    "title": "测试条例"}])):
+                            self.assertEqual(ups.main(), 0)
+            summary = json.loads(
+                Path(log).read_text(encoding="utf-8").strip()
+                .splitlines()[-1])
+            conn = sqlite3.connect(db)
+            rows = conn.execute(
+                "SELECT bbbs,status_code FROM laws ORDER BY bbbs"
+            ).fetchall()
+            conn.close()
+            self.assertEqual(rows, [("bbbs-new", 3), ("bbbs-old", 1)])
+            self.assertEqual(
+                summary["changes"][0]["renamed_successor"],
+                {"bbbs": "bbbs-new", "title": "测试条例"})
+            enum = [json.loads(x) for x in
+                    Path(ids_path).read_text(encoding="utf-8").splitlines()]
+            self.assertIn("bbbs-new", [r["bbbs"] for r in enum])

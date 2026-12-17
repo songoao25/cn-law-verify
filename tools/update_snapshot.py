@@ -70,6 +70,34 @@ def find_superseding_version(details, bbbs, title):
     return best[0] if best else None
 
 
+def sync_enumeration(ids_path, old_bbbs, new_bbbs):
+    """换版成功后把枚举清单该条 bbbs 同步为现行版（2026-12-17）。
+
+    不同步的后果：新法差集按「枚举 bbbs 不在库内」取候选，
+    已废止旧版会被当新法重新并入。清单不存在或无此条时返回
+    False 且不改文件；命中才整文件重写该一行、其余原样。
+    """
+    if not os.path.exists(ids_path):
+        return False
+    with open(ids_path, encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    changed = False
+    out = []
+    for line in lines:
+        if line.strip():
+            row = json.loads(line)
+            if row.get("bbbs") == old_bbbs:
+                row["bbbs"] = new_bbbs
+                row["status_code"] = 3
+                line = json.dumps(row, ensure_ascii=False)
+                changed = True
+        out.append(line)
+    if changed:
+        with open(ids_path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(out) + "\n")
+    return changed
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="cn-law-verify 快照增量更新器")
     ap.add_argument("--db", default=DEFAULT_DB)
@@ -130,6 +158,7 @@ def main() -> int:
                         conn.commit()
                         superseded_by = cand
                         entry = cand_entry
+                        sync_enumeration(args.ids, bbbs, cand)
             if entry is None:
                 entry = bs.build_one_by_id(conn, bbbs, title, args.delay)
             if entry["ok"]:

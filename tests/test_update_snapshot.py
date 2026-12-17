@@ -293,3 +293,43 @@ class TestSupersededVersion20261216(unittest.TestCase):
         summary, ids, _arts = self._run(new_build_ok=False)
         self.assertEqual(ids, ["bbbs-old"])
         self.assertNotIn("superseded_by", summary["changes"][0])
+
+
+class TestEnumerationSync20261217(unittest.TestCase):
+    """预注册（2026-12-17，跑基线前写定）：A3 切片 offset=200
+    《抗旱条例》换现行版后，data/enumeration.jsonl 该条 bbbs 仍停
+    旧版——新法差集（枚举 bbbs 不在库内）会把已废止旧版当新法
+    候选。目标：换版成功时同步枚举清单该条 bbbs 与 status_code=3；
+    清单无此条或文件不存在时不报错、不改文件。"""
+
+    def test_sync_replaces_old_bbbs(self):
+        with tempfile.TemporaryDirectory() as td:
+            ids = os.path.join(td, "enumeration.jsonl")
+            Path(ids).write_text(
+                json.dumps({"bbbs": "bbbs-old", "title": "测试条例",
+                            "flxz": "行政法规", "status_code": 3,
+                            "code": 210}, ensure_ascii=False) + "\n" +
+                json.dumps({"bbbs": "bbbs-x", "title": "他法",
+                            "status_code": 3}, ensure_ascii=False) + "\n",
+                encoding="utf-8")
+            changed = ups.sync_enumeration(ids, "bbbs-old", "bbbs-new")
+            self.assertTrue(changed)
+            rows = [json.loads(x) for x in
+                    Path(ids).read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(rows[0]["bbbs"], "bbbs-new")
+            self.assertEqual(rows[0]["status_code"], 3)
+            self.assertEqual(rows[0]["code"], 210)
+            self.assertEqual(rows[1]["bbbs"], "bbbs-x")
+
+    def test_sync_no_match_or_missing_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            ids = os.path.join(td, "enumeration.jsonl")
+            Path(ids).write_text(
+                json.dumps({"bbbs": "bbbs-x", "title": "他法"}) + "\n",
+                encoding="utf-8")
+            before = Path(ids).read_text(encoding="utf-8")
+            self.assertFalse(ups.sync_enumeration(ids, "bbbs-old",
+                                                  "bbbs-new"))
+            self.assertEqual(Path(ids).read_text(encoding="utf-8"), before)
+            self.assertFalse(ups.sync_enumeration(
+                os.path.join(td, "nope.jsonl"), "a", "b"))

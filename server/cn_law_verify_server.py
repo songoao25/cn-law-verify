@@ -55,7 +55,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 SERVER_NAME = "cn-law-verify"
-SERVER_VERSION = "0.5.17"
+SERVER_VERSION = "0.5.18"
 RESULT_SCHEMA = "cn-law-verify/result@1"
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -679,7 +679,7 @@ def flatten_toc(node, depth=0, out=None):
 
 
 _ARTICLE_TITLE_ONLY_RE = re.compile(
-    r"^第[零一二三四五六七八九十百千]+条(?:之[零一二三四五六七八九十]+)?$")
+    r"^第[零一二三四五六七八九十百千]+[\s　]*条(?:之[零一二三四五六七八九十]+)?$")
 
 
 def toc_article_count(flat_toc):
@@ -798,7 +798,7 @@ def article_heading(num, sub=None):
 
 
 _ARTICLE_HEAD_RE = re.compile(
-    r"^第([零一二三四五六七八九十百千]+)条"
+    r"^第([零一二三四五六七八九十百千]+)[\s　]*条"
     r"(?:之([零一二三四五六七八九十]+))?(?=[\s　]|$|[^条])")
 _SECTION_HEAD_RE = re.compile(r"^第[零一二三四五六七八九十百千]+[章节编]")
 
@@ -849,13 +849,16 @@ def extract_article_from_text(text, num, sub=None):
     if not text:
         return None
     target = article_heading(num, sub)
-    # 窗口文本中标题可能出现在任意位置（非行首），逐处匹配标题字面
-    pattern = re.compile(re.escape(target) + r"(?=[\s　]|$|[^条])")
+    # 窗口文本中标题可能出现在任意位置（非行首），逐处匹配标题字面；
+    # 官方文本偶有「第二百七十一 条」式条号空格（2026-12-17 刑诉法
+    # 解释补库实测），标题匹配容忍条号与「条」之间的空白。
+    spaced = re.escape(target).replace("条", r"[\s　]*条", 1)
+    pattern = re.compile(spaced + r"(?=[\s　]|$|[^条])")
     m = pattern.search(text)
     if not m:
         return None
     rest = text[m.end():]
-    nxt = re.search(r"第[零一二三四五六七八九十百千]+条(?:之[零一二三四五六七八九十]+)?(?=[\s　])",
+    nxt = re.search(r"第[零一二三四五六七八九十百千]+[\s　]*条(?:之[零一二三四五六七八九十]+)?(?=[\s　])",
                     rest)
     if nxt:
         rest = rest[:nxt.start()]

@@ -4,7 +4,7 @@
 
 [![GitHub stars](https://img.shields.io/github/stars/songoao25/cn-law-verify)](https://github.com/songoao25/cn-law-verify/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/songoao25/cn-law-verify)](https://github.com/songoao25/cn-law-verify/forks)
-[![License: MIT](https://img.shields.io/github/license/songoao25/cn-law-verify)](https://github.com/songoao25/cn-law-verify/blob/main/LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/github/license/songoao25/cn-law-verify)](https://github.com/songoao25/cn-law-verify/blob/main/LICENSE)
 [![version](https://img.shields.io/badge/version-0.5.2-blue)](https://github.com/songoao25/cn-law-verify)
 [![python](https://img.shields.io/badge/python-3.10%2B-blue)](https://github.com/songoao25/cn-law-verify)
 

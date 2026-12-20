@@ -1,5 +1,7 @@
 # CLV · cn-law-verify
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 **让 AI 引法先查、照原文、写完自查——中国法律引注核验 MCP。**
 
 [![GitHub stars](https://img.shields.io/github/stars/songoao25/cn-law-verify)](https://github.com/songoao25/cn-law-verify/stargazers)
@@ -221,3 +223,7 @@ CLV 是在 flk-mcp 的基础之上做的：flk-mcp 能查的，CLV 全都能查�
 ## 协议
 
 代码：[MIT](LICENSE)。法规文本为国家法律法规数据库公开数据，权利归属从其官方口径。
+
+## License
+
+This project, like all of the author's open-source projects, is licensed under [MITNC-1.0 (MIT + No Claude)](LICENSE).

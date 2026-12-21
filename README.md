@@ -44,4 +44,4 @@ Full documentation, evaluation results, boundaries, and data policy are in the [
 
 ## License
 
-MITNC-1.0 (MIT + No Claude). See [LICENSE](LICENSE).
+This project, like all of the author's open-source projects, is licensed under [MITNC-1.0 (MIT + No Claude)](LICENSE).

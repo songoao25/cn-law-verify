@@ -229,4 +229,4 @@ CLV 是在 flk-mcp 的基础之上做的：flk-mcp 能查的，CLV 全都能查�
 
 ## License
 
-This project, like all of the author's open-source projects, is licensed under [MITNC-1.0 (MIT + No Claude)](LICENSE).
+本项目及作者个人全部开源项目均采用 [MITNC-1.0（MIT + No Claude）](LICENSE) 许可证。

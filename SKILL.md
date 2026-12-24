@@ -1,7 +1,7 @@
 ---
 name: cn-law-verify
 description: 在回答中引用中国法律法规条文前，先经 cn-law-verify MCP 工具向国家法律法规数据库官方源核验：引用前先查后引、引用必带效力状态与官方链接、查不到就明说、发现已废止/已修改必须点名并排除。凡涉及《某法》第N条的具体条文引用、法规效力判断、合同/文书中的法条审查时使用。
-license: MIT
+license: LicenseRef-MITNC-1.0
 compatibility: 需要 cn-law-verify MCP server（stdio 或 Streamable HTTP）已连接；工具名以 server 的 tools/list 为准。
 metadata:
   version: "0.5.18"

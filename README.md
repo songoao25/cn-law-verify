@@ -42,6 +42,18 @@ python3 server/cn_law_verify_server.py --http --port 8765
 
 Full documentation, evaluation results, boundaries, and data policy are in the [Chinese README](README.zh-CN.md).
 
+## Community contributions
+
+<!-- COMMUNITY-CREDITS:START -->
+
+Thank you to everyone who has helped through code, reports, testing, ideas and thoughtful questions. Useful work can be recognized even when the original PR was not merged; these are not Git commit-author statistics.
+
+No external contribution credits have been verified for this record yet. Useful issues and pull requests are welcome.
+
+[Contribution records & evidence](CONTRIBUTORS.md) · [Contributing guide](CONTRIBUTING.md)
+
+<!-- COMMUNITY-CREDITS:END -->
+
 ## License
 
 Licensed under [MITNC-1.0](LICENSE) (MIT + No Claude): MIT-style terms for everyone except Anthropic, PBC and its affiliates.

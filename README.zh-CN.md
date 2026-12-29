@@ -223,6 +223,18 @@ CLV 是在 flk-mcp 的基础之上做的：flk-mcp 能查的，CLV 全都能查�
 - [tlgzs/china-law-search](https://github.com/tlgzs/china-law-search)（壹律法条）：flk 全量快照库与数据流水线纪律的先行者。
 - [thu-lawyer/china-law-mcp](https://github.com/thu-lawyer/china-law-mcp)：`verify_citation`／`check_citations_in_text` 工具形态的先行验证者，本项目与之同名同义，遵循生态惯例。
 
+### 社区贡献
+
+<!-- COMMUNITY-CREDITS:START -->
+
+感谢每一位通过代码、报告、测试、建议和有价值的问题帮助项目的人。未直接合并的 PR 也可以获得如实致谢；这不是 Git 提交作者统计。
+
+目前尚无核实的外部贡献记录。欢迎通过 Issue 或 PR 分享你的发现。
+
+[贡献依据与记录](CONTRIBUTORS.md) · [贡献指南](CONTRIBUTING.md)
+
+<!-- COMMUNITY-CREDITS:END -->
+
 ## 许可证
 
 采用 [MITNC-1.0](LICENSE)（MIT + No Claude）许可：除 Anthropic, PBC 及其关联方外，任何人均可按 MIT 式条款使用。法规文本为国家法律法规数据库公开数据，权利归属从其官方口径。
